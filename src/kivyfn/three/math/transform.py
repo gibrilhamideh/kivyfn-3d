@@ -99,11 +99,13 @@ class Transform:
         self,
         scale: Vector3,
     ) -> None:
+        self._copy_scale(scale)
+        self._write_linear_matrix()
+
+    def _copy_scale(self, scale: Vector3) -> None:
         self.scale.x = scale.x
         self.scale.y = scale.y
         self.scale.z = scale.z
-
-        self._write_linear_matrix()
 
     def scale_by(
         self,
@@ -123,14 +125,16 @@ class Transform:
         self,
         rotation: Quaternion,
     ) -> None:
+        self._copy_rotation(rotation)
+        self._write_linear_matrix()
+
+    def _copy_rotation(self, rotation: Quaternion) -> None:
         normalized = rotation.normalize()
 
         self.rotation.x = normalized.x
         self.rotation.y = normalized.y
         self.rotation.z = normalized.z
         self.rotation.w = normalized.w
-
-        self._write_linear_matrix()
 
     def rotate_by(
         self,

@@ -6,6 +6,7 @@ from kivy.event import EventDispatcher
 
 from kivyfn.three.animations.channel import BoundAnimationChannel
 from kivyfn.three.animations.clip import AnimationClip
+from kivyfn.three.animations.pose import apply_bone_pose
 
 
 class AnimationAction(EventDispatcher):
@@ -199,10 +200,11 @@ class AnimationAction(EventDispatcher):
     def update(self) -> None:
         self._require_alive()
 
+        if apply_bone_pose(self.channels, self.time):
+            return
+
         for channel in self.channels:
-            channel.apply(
-                self.time,
-            )
+            channel.apply(self.time)
 
     def _require_alive(self) -> None:
         if not self.destroyed:
