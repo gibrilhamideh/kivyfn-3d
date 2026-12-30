@@ -83,6 +83,7 @@ class LightManager(EventDispatcher):
         self.culler = LightCuller(limits=limits)
 
         self._shadow_stages: set[str] = set()
+        self._removed_tags: set[str] = set()
         self._bound_ids: set[int] = set()
 
         self._uniform_trigger = Clock.create_trigger(
@@ -121,18 +122,10 @@ class LightManager(EventDispatcher):
                 config=config,
             )
 
-        light.bind(
-            on_light_dirty=self.on_light_dirty,
-        )
-        light.bind(
-            on_transform_dirty=self.on_transform_dirty,
-        )
-        light.bind(
-            on_visibility_dirty=self.on_visibility_dirty,
-        )
-
-        self.sync_transform(light)
-        self.sync_visibility(light)
+        # The renderer reports transform and visibility changes after
+        # resolving the hierarchy, including movement inherited from parents.
+        light.bind(on_light_dirty=self.on_light_dirty)
+        self._sync_shadow_visibility(light)
         self._uniform_trigger()
 
     def detach(
@@ -146,26 +139,22 @@ class LightManager(EventDispatcher):
                 f"Light {light.name!r} is not attached."
             )
 
-        light.unbind(
-            on_light_dirty=self.on_light_dirty,
-        )
-        light.unbind(
-            on_transform_dirty=self.on_transform_dirty,
-        )
-        light.unbind(
-            on_visibility_dirty=self.on_visibility_dirty,
-        )
-
+        light.unbind(on_light_dirty=self.on_light_dirty)
         self._bound_ids.discard(light_id)
 
         if light.name in self._shadow_stages:
             self._shadow_stages.remove(light.name)
 
-            if self.renderer.stages.registry.get(light.name) is not None:
-                self.renderer.remove_stage(
-                    light.name,
-                )
+            stages = self.renderer.stages
+            if stages.registry.get(light.name) is not None:
+                # Release the light's shadow output before deleting its pass.
+                for record in stages.bindings.outgoing(light.name) or ():
+                    stages.binder_manager.detach(record)
+                    stages.bindings.remove(record)
+                self.renderer.remove_stage(light.name)
 
+        # Receivers still need zero counts when the last light goes away.
+        self._removed_tags.update(light.config.affected_tags or {""})
         self.registry.remove(light.name)
         self._uniform_trigger()
 
@@ -182,81 +171,58 @@ class LightManager(EventDispatcher):
         self,
         light: LightSource,
     ) -> None:
-        self.sync_transform(light)
+        self._sync_shadow_transform(light)
         self._uniform_trigger()
 
     def on_visibility_dirty(
         self,
         light: LightSource,
     ) -> None:
-        self.sync_visibility(light)
+        self._sync_shadow_visibility(light)
         self._uniform_trigger()
 
     # =================================== #
     # Sync Transform
     # =================================== #
-    def sync_transform(
-        self,
-        node: SceneObject,
-    ) -> None:
+    def sync_transform(self, node: SceneObject) -> None:
         for light in node.walk(filter="lights"):
-            light = cast("LightSource", light)
+            self._sync_shadow_transform(cast(LightSource, light))
 
-            if light.name not in self._shadow_stages:
-                continue
+    def _sync_shadow_transform(self, light: LightSource) -> None:
+        if light.name not in self._shadow_stages:
+            return
 
-            stage_name = light.name
-            shadow_stage = self.renderer.stages.registry.require(
-                stage_name,
+        stage = self.renderer.stages.registry.require(light.name)
+        position = light.world_position
+        if stage.is_texture_cube:
+            stage.view.position = position
+        elif stage.is_texture_2d:
+            stage.view.set_look_at(
+                position=position, target=position + light.world_forward
             )
-
-            if shadow_stage.is_texture_cube:
-                shadow_stage.view.position = light.world_position
-
-                shadow_stage.target.sync_view()
-
-                self.sync_shadow_uniforms(
-                    light,
-                )
-                continue
-
-            if shadow_stage.is_texture_2d:
-                position = light.world_position
-                target = position + light.world_forward
-
-                shadow_stage.view.set_look_at(
-                    position=position,
-                    target=target,
-                )
-
-                shadow_stage.target.sync_view()
-
-                self.sync_shadow_uniforms(
-                    light,
-                )
-                continue
-
+        else:
             raise TypeError(
-                f"Shadow stage {stage_name!r} is not a texture shadow stage."
+                f"Shadow stage {light.name!r} is not a texture shadow stage."
             )
+
+        stage.target.sync_view()
+        self.sync_shadow_uniforms(light)
 
     # =================================== #
     # Sync Visibility
     # =================================== #
-    def sync_visibility(
-        self,
-        node: SceneObject,
-    ) -> None:
+    def sync_visibility(self, node: SceneObject) -> None:
         for light in node.walk(filter="lights"):
-            light = cast("LightSource", light)
+            self._sync_shadow_visibility(cast(LightSource, light))
 
-            if light.name not in self._shadow_stages:
-                continue
+    def _sync_shadow_visibility(self, light: LightSource) -> None:
+        if light.name not in self._shadow_stages:
+            return
 
-            if light.enabled and light.visible_in_tree:
-                self.renderer.show_stage(light.name)
-            else:
-                self.renderer.hide_stage(light.name)
+        if light.enabled and light.visible_in_tree:
+            self.renderer.show_stage(light.name)
+        else:
+            self.renderer.hide_stage(light.name)
 
     # =================================== #
     # Sync Uniforms
@@ -266,6 +232,8 @@ class LightManager(EventDispatcher):
         *_,
     ) -> None:
         affected_tags = self.registry.tags()
+        affected_tags.update(self._removed_tags)
+        self._removed_tags.clear()
         if not affected_tags:
             return
 

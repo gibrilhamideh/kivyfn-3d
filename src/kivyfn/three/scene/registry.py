@@ -309,120 +309,48 @@ class SceneRegistry:
     # =================================== #
     # Graph API
     # =================================== #
-    def rebuild_graph(
-        self,
-    ) -> None:
+    def rebuild_graph(self) -> None:
         self._graph.clear()
-        self._apply(
-            self._root,
-            depth=0,
-        )
+        self._apply(self._root)
 
-    def affected_by(
-        self,
-        node_ids: set[int],
-    ) -> list[SceneObject]:
-        # The scene root owns the whole graph but has no registry entry.
+    def affected_by(self, node_ids: set[int]) -> list[SceneObject]:
+        """Return a parent-first snapshot of the requested subtrees."""
+        graph = self._graph
         if id(self._root) in node_ids:
-            return self._graph.copy()
+            return graph.copy()
 
-        # NOTE: performance
-        # Compressing dirty transform spans removed 83.3% of node visits.
-        # 60-frame sample:
-        #   raw span hits:        1,617,280
-        #   compressed hits:        270,360
-        #   removed hits:         1,346,920
-        # Per frame:
-        #   raw:        ~26,955 hits
-        #   compressed: ~4,506 hits
-        #   removed:   ~22,449 hits
-        ranges = self._compress(node_ids)
+        if len(node_ids) == 1:
+            node = self.by_id.get(next(iter(node_ids)))
+            if node is None:
+                return []
+            return graph[node._graph_start : node._graph_end]
 
-        if not ranges:
-            return list()
+        # Preorder makes each subtree contiguous. Earlier spans either
+        # contain a later start or end before it, so only sort the starts.
+        lookup = self.by_id.get
+        starts = [
+            node._graph_start
+            for node_id in node_ids
+            if (node := lookup(node_id)) is not None and node._graph_start
+        ]
+        starts.sort()
 
         affected: list[SceneObject] = []
-
-        for start, end in ranges:
-            affected.extend(
-                self._graph[start:end]
-            )
-
+        end = 0
+        for start in starts:
+            if start < end:
+                continue
+            node = graph[start]
+            end = node._graph_end
+            if end == start + 1:
+                affected.append(node)
+            else:
+                affected.extend(graph[start:end])
         return affected
 
-    def _compress(
-        self,
-        node_ids: set[int],
-    ) -> tuple[tuple[int, int], ...]:
-        if not node_ids:
-            return ()
-
-        ranges: list[tuple[int, int]] = []
-
-        for node_id in node_ids:
-            node = self.by_id.get(node_id)
-
-            if node is None:
-                continue
-
-            start = node._graph_start
-            end = node._graph_end
-
-            if end <= start:
-                continue
-
-            ranges.append(
-                (
-                    start,
-                    end,
-                )
-            )
-
-        if not ranges:
-            return ()
-
-        ranges.sort(
-            key=lambda item: (
-                item[0],
-                -item[1],
-            )
-        )
-
-        compressed: list[tuple[int, int]] = []
-        covered_end = -1
-
-        for start, end in ranges:
-            if end <= covered_end:
-                continue
-
-            compressed.append(
-                (
-                    start,
-                    end,
-                )
-            )
-            covered_end = end
-
-        return tuple(compressed)
-
-    def _apply(
-        self,
-        node: SceneObject,
-        depth: int,
-    ) -> None:
-        start = len(self._graph)
-
-        node._graph_start = start
-        node._graph_end = depth
-
+    def _apply(self, node: SceneObject) -> None:
+        node._graph_start = len(self._graph)
         self._graph.append(node)
-
         for child in node.children:
-            self._apply(
-                child,
-                depth + 1,
-            )
-
+            self._apply(child)
         node._graph_end = len(self._graph)
-
-

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
+import numpy as np
 from kivy.clock import Clock
 from kivy.event import EventDispatcher
 from kivy.graphics import InstructionGroup
@@ -36,6 +38,7 @@ class RenderCommand:
     node: SceneObject
     old_tags: set[str] | None = None
     new_tags: set[str] | None = None
+    removed: tuple[SceneObject, ...] = ()
 
 
 class Renderer(EventDispatcher):
@@ -215,6 +218,8 @@ class Renderer(EventDispatcher):
             RenderCommand(
                 op="remove",
                 node=node,
+                # Detached subtrees can be edited before the next flush.
+                removed=tuple(node.walk()),
             )
         )
         self._wake()
@@ -313,13 +318,16 @@ class Renderer(EventDispatcher):
         while self._lifecycle_queue:
             command = self._lifecycle_queue.popleft()
 
+            if command.op != "remove" and command.node.scene is not self.scene:
+                continue
+
             if command.op == "render":
                 dirty = True
                 self.render(command.node)
 
             elif command.op == "remove":
                 dirty = True
-                self.remove(command.node)
+                self._remove_nodes(command.removed)
 
             elif command.op == "retag":
                 if command.old_tags is None:
@@ -335,7 +343,7 @@ class Renderer(EventDispatcher):
                 )
 
         if dirty:
-            self.scene.registry.rebuild_graph()    
+            self.scene.registry.rebuild_graph()
 
     def flush_transform(
         self,
@@ -347,55 +355,40 @@ class Renderer(EventDispatcher):
 
         self._transform_queue = set()
 
-        registry = self.scene.registry
-        instances = self.instances
-        objects = self.objects
-
-        affected = registry.affected_by(
-            dirty_ids,
-        )
-
-        dirty_object_ids: set[int] = set()
-
-        object_ids = registry.object_ids
+        affected = self.scene.registry.affected_by(dirty_ids)
         sync_matrix = self.sync_matrix
+        get_object = self.objects.get
+        overlays = self.scene.overlays
+        dirty_objects: list[Object3D] = []
+        dirty_lights: list[LightSource] = []
 
+        # Each node occurs once. Finish all world matrices before updating
+        # any bindings that can read other nodes or trigger callbacks.
         for node in affected:
+            node._world_matrix_dirty = True
+            sync_matrix(node)
+            if overlays.has_target(node):
+                overlays.mark_target_dirty(node)
+
             node_id = id(node)
-
-            if node_id not in dirty_ids:
-                node._world_matrix_dirty = True
-
-            sync_matrix(
-                node,
-            )
-
-            if node.is_skinned_model:
+            obj = get_object(node_id)
+            if obj is not None:
+                dirty_objects.append(obj)
+            elif node.is_skinned_model:
                 model = cast(SkinnedModel3D, node)
                 model.mark_bones_dirty(queue=False)
-                # An ancestor can move between animation samples.
                 self._skinned_model_queue.add(node_id)
+            elif node.is_light:
+                dirty_lights.append(cast(LightSource, node))
 
-            if node_id in object_ids:
-                dirty_object_ids.add(
-                    node_id,
-                )
+        sync_transform = self.instances.sync_transform
+        for obj in dirty_objects:
+            sync_transform(obj)
+            if obj.is_skinned_mesh:
+                self._skinned_mesh_queue.add(id(obj))
 
-        for object_id in dirty_object_ids:
-            object3d = objects.get(object_id)
-
-            if object3d is None:
-                continue
-
-            instances.sync_transform(object3d)
-
-            if object3d.is_skinned_mesh:
-                self._skinned_mesh_queue.add(
-                    object_id,
-                )
-
-
-
+        for light in dirty_lights:
+            self.lights.on_transform_dirty(light)
 
     def flush_skinned_models(
         self,
@@ -483,30 +476,16 @@ class Renderer(EventDispatcher):
 
         self._visibility_queue = set()
 
-        registry = self.scene.registry
-        instances = self.instances
-        objects = self.objects
+        overlays = self.scene.overlays
+        for node in self.scene.registry.affected_by(dirty_ids):
+            if overlays.has_target(node):
+                overlays.mark_target_dirty(node)
 
-        visible_nodes = registry.affected_by(
-            dirty_ids,
-        )
-
-        for node in visible_nodes:
-            object3d = registry.object_by_id(
-                id(node),
-            )
-
-            if object3d is None:
-                continue
-
-            if objects.get(
-                id(object3d),
-            ) is None:
-                continue
-
-            instances.sync_visibility(
-                object3d,
-            )
+            obj = self.objects.get(id(node))
+            if obj is not None:
+                self.instances.sync_visibility(obj)
+            elif node.is_light:
+                self.lights.on_visibility_dirty(cast(LightSource, node))
 
     # =================================== #
     # Lifecycle Sync
@@ -516,6 +495,10 @@ class Renderer(EventDispatcher):
         node: SceneObject,
     ) -> None:
         registry = self.scene.registry
+
+        # A queued branch will be initialized once its parents are current.
+        pending_transform = id(node) in self._transform_queue
+        pending_visibility = id(node) in self._visibility_queue
 
         for child in node.walk():
             child_id = id(child)
@@ -553,10 +536,12 @@ class Renderer(EventDispatcher):
                     stage_name,
                 )
 
-            self.instances.sync_transform(object3d)
+            if not pending_transform:
+                self.instances.sync_transform(object3d)
             self.instances.sync_material(object3d)
             self.instances.sync_morph(object3d)
-            self.instances.sync_visibility(object3d)
+            if not pending_visibility:
+                self.instances.sync_visibility(object3d)
 
             if object3d.is_skinned_mesh:
                 self._skinned_mesh_queue.add(
@@ -567,9 +552,12 @@ class Renderer(EventDispatcher):
         self,
         node: SceneObject,
     ) -> None:
+        self._remove_nodes(node.walk())
+
+    def _remove_nodes(self, nodes: Iterable[SceneObject]) -> None:
         registry = self.scene.registry
 
-        for child in node.walk():
+        for child in nodes:
             child_id = id(child)
 
             if registry.get_by_id(child_id) is None:
@@ -602,32 +590,39 @@ class Renderer(EventDispatcher):
         old_tags: set[str],
         new_tags: set[str],
     ) -> None:
-        for object3d in node.walk(filter="renderables"):
-            if object3d is node:
-                self.objects.clear_tags(object3d)
+        # Tags belong to the object. Descendants keep their own memberships.
+        obj = self.objects.get(id(node))
+        if obj is None:
+            # A pending attachment reads the latest tags at registration.
+            return
 
-                for tag in new_tags:
-                    self.objects.tag(object3d, tag)
+        current_tags = self.objects.tags_of(obj)
+        if current_tags == new_tags:
+            return
 
-                tags = new_tags
-            else:
-                tags = self.objects.tags_of(object3d)
+        for tag in current_tags - new_tags:
+            self.objects.untag(obj, tag)
+        for tag in new_tags - current_tags:
+            self.objects.tag(obj, tag)
 
+        current = self.memberships.stages_of(obj)
+        desired = self.stages_for_tags(new_tags)
+        for stage_name in current - desired:
+            self.remove_membership(obj, stage_name)
 
-            current_stages = self.memberships.stages_of(object3d)
-            desired_stages = self.stages_for_tags(tags)
+        added = desired - current
+        if not added:
+            return
 
-            for stage_name in current_stages - desired_stages:
-                self.remove_membership(object3d, stage_name)
+        for stage_name in added:
+            self.add_membership(obj, stage_name)
 
-            for stage_name in desired_stages - current_stages:
-                self.add_membership(object3d, stage_name)
-
-            self.instances.sync_transform(object3d)
-            self.instances.sync_material(object3d)
-            self.instances.sync_morph(object3d)
-            self.instances.sync_visibility(object3d)
-
+        if id(obj) not in self._transform_queue:
+            self.instances.sync_transform(obj)
+        self.instances.sync_material(obj)
+        self.instances.sync_morph(obj)
+        if id(obj) not in self._visibility_queue:
+            self.instances.sync_visibility(obj)
 
     def add_membership(
         self,
@@ -741,10 +736,10 @@ class Renderer(EventDispatcher):
                 node._local_matrix,
             )
         else:
-            node._world_matrix.set_from(
-                parent._world_matrix,
-            ).multiply(
-                node._local_matrix,
+            np.matmul(
+                parent._world_matrix.values,
+                node._local_matrix.values,
+                out=node._world_matrix.values,
             )
 
         node._world_matrix_dirty = False
