@@ -151,7 +151,14 @@ class Matrix3:
     def to_uniform(
         self,
     ) -> Matrix:
-        return self.to_matrix4().to_uniform()
+        # Pad the transposed columns directly, avoiding a temporary Matrix4.
+        columns = self.values.T.tolist()
+        for column in columns:
+            column.append(0.0)
+        columns.append([0.0, 0.0, 0.0, 1.0])
+        matrix = Matrix()
+        matrix.set(array=columns)
+        return matrix
 
     def tolist(
         self,

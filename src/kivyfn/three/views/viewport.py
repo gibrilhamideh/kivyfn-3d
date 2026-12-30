@@ -132,6 +132,16 @@ class Viewport(ViewportBase):
 
         self._sync()
 
+    def _unbind_sources(self) -> None:
+        self.unbind(source=self._sync)
+        for viewport in (self.local_viewport, self.scene_viewport):
+            viewport.unbind(
+                x=self._sync,
+                y=self._sync,
+                width=self._sync,
+                height=self._sync,
+            )
+
     # =================================== #
     # Sync
     # =================================== #

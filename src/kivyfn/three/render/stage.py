@@ -240,6 +240,11 @@ class RenderStage(EventDispatcher):
 
     def delete(self) -> None:
         self._unbind_events()
+        self.unlink_size()
+        self.view.unbind(on_dirty=self.target.sync_view)
+        self.viewport.unbind(on_dirty=self.target.sync_view)
+        if not self.viewport.get_property_observers("on_dirty"):
+            self.viewport._unbind_sources()
         self.target.delete()
 
     # =================================== #

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from kivy.graphics import InstructionGroup, Callback
 from kivy.graphics.context_instructions import ChangeState
+from kivy.graphics.transformation import Matrix
 from kivy.graphics.opengl import (
     GL_CURRENT_PROGRAM,
     GL_FALSE,
@@ -284,12 +285,12 @@ class BindTransform(InstructionGroup):
 
         self.model_mat = BindUniform(
             "model_mat",
-            (model_mat or Matrix4.identity()).to_uniform(),
+            model_mat.to_uniform() if model_mat is not None else Matrix(),
         )
 
         self.normal_mat = BindUniform(
             "normal_mat",
-            (normal_mat or Matrix3.identity()).to_uniform(),
+            normal_mat.to_uniform() if normal_mat is not None else Matrix(),
         )
 
         self.add(self.model_mat)
@@ -301,13 +302,13 @@ class BindTransform(InstructionGroup):
         model_mat: Matrix4,
         normal_mat: Matrix3,
     ) -> None:
-        self.model_mat.sync(
-            model_mat.to_uniform(),
-        )
+        self.sync_uniforms(model_mat.to_uniform(), normal_mat.to_uniform())
 
-        self.normal_mat.sync(
-            normal_mat.to_uniform(),
-        )
+    def sync_uniforms(self, model_mat: Matrix, normal_mat: Matrix) -> None:
+        # Only the values are shared. Each stage owns its instructions.
+        self.model_mat.sync(model_mat)
+        if self.normal_mat.changes.get("normal_mat") is not normal_mat:
+            self.normal_mat.sync(normal_mat)
 
 
 # =================================== #

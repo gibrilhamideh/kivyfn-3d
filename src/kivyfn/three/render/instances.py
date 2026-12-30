@@ -10,6 +10,7 @@ from kivy.graphics import (
     InstructionGroup,
     Mesh,
 )
+from kivy.graphics.transformation import Matrix
 
 from kivyfn.three.assets.geometry import Geometry
 from kivyfn.three.assets.material import Material
@@ -59,6 +60,7 @@ class RenderInstanceManager:
 
         self._objects: dict[int, Object3D] = {}
         self._bound_objects: set[int] = set()
+        self._normal_cache: dict[int, tuple[bytes, Matrix]] = {}
 
     # =================================== #
     # Lookup
@@ -222,6 +224,7 @@ class RenderInstanceManager:
                 )
 
         if not stage_map:
+            self._normal_cache.pop(object_id, None)
             self._instances_by_object.pop(
                 object_id,
                 None,
@@ -239,16 +242,25 @@ class RenderInstanceManager:
         self,
         object3d: Object3D,
     ) -> None:
-        model_mat = object3d.world_matrix
-        normal_mat = model_mat.to_normal()
+        object_id = id(object3d)
+        instances = self._instances_by_object.get(object_id)
+        if not instances:
+            return
 
-        for instance in self.instances_of(
-            object3d=object3d,
-        ).values():
-            instance.sync_transform(
-                model_mat=model_mat,
-                normal_mat=normal_mat,
-            )
+        world = object3d.world_matrix
+        # World matrices change in place. Snapshot the linear part after
+        # parent composition so translations can reuse the normal matrix.
+        linear = world.values[:3, :3].tobytes()
+        cached = self._normal_cache.get(object_id)
+        if cached is None or cached[0] != linear:
+            normal = world.to_normal().to_uniform()
+            self._normal_cache[object_id] = (linear, normal)
+        else:
+            normal = cached[1]
+
+        model = world.to_uniform()
+        for instance in instances.values():
+            instance.bind_transform.sync_uniforms(model, normal)
 
     def sync_material(
         self,
