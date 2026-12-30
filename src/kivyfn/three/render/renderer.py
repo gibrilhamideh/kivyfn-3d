@@ -17,7 +17,7 @@ from kivyfn.three.types import LightSource, SceneObject, RenderableObject
 from kivyfn.three.lights.limits import LightLimits
 from kivyfn.three.lights.manager import LightManager
 from kivyfn.three.assets.object3d import Object3D
-from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
+from kivyfn.three.assets.instanced_mesh import InstanceGroup, InstancedMesh3D
 from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
 from kivyfn.three.skinning.skinned_model import SkinnedModel3D
 from kivyfn.three.graph.static_batch import StaticBatch3D
@@ -338,7 +338,7 @@ class Renderer(EventDispatcher):
             self._morph_queue.add(id(object3d))
             self._wake()
 
-    def queue_instances(self, mesh: InstancedMesh3D) -> None:
+    def queue_instances(self, mesh: InstanceGroup) -> None:
         self._instance_queue.add(id(mesh))
         self._wake()
 
@@ -375,10 +375,10 @@ class Renderer(EventDispatcher):
         if self._instance_queue:
             dirty, self._instance_queue = self._instance_queue, set()
             for object_id in dirty:
-                mesh = self.objects.get(object_id)
-                if isinstance(mesh, InstancedMesh3D):
-                    mesh._commit_instances()
-                    self.scene.overlays.invalidate_bounds(mesh)
+                group = self.scene.registry.get_by_id(object_id)
+                if isinstance(group, InstanceGroup):
+                    group._commit_instances()
+                    self.scene.overlays.invalidate_bounds(group)
         self.flush_skinned_models()
         self.flush_skinned_meshes()
         if self._morph_queue:
@@ -615,7 +615,7 @@ class Renderer(EventDispatcher):
 
             self.objects.register(object3d)
             if isinstance(object3d, InstancedMesh3D):
-                self._instance_queue.add(child_id)
+                self._instance_queue.add(id(object3d.instance_owner))
 
             tags = self.objects.tags_of(object3d)
             desired_stages = self.stages_for_tags(tags)

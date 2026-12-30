@@ -17,8 +17,10 @@ from kivyfn.three.math.quaternion import Quaternion
 from kivyfn.three.math.vector import Vector3
 
 if TYPE_CHECKING:
-    from kivyfn.three.render.instanced import InstancedDraw
+    from kivyfn.three.assets.instanced_model import InstancedModel3D
+    from kivyfn.three.render.instanced import InstancedDraw, TransformBuffer
     from kivyfn.three.render.stage import RenderStage
+    from kivyfn.three.scene.scene import Scene
 
 
 def validate_geometry(geometry: Geometry) -> None:
@@ -63,36 +65,12 @@ def validate_geometry(geometry: Geometry) -> None:
         raise ValueError("Instanced geometry must start with vec3 v_pos.")
 
 
-class InstancedMesh3D(Object3D):
-    """One shared rigid mesh with stable handles and group-local transforms."""
+class InstanceGroup:
+    """One set of stable handles shared by every primitive in a group."""
 
-    __events__ = ("on_render_error",)
-
-    def __init__(
-        self, geometry: Geometry, material: Material, name: str = "", **kwargs
-    ) -> None:
-        validate_geometry(geometry)
-        get_graphics_capabilities().require_instancing()
-        self._data = InstanceCollection(self._mark_instances_dirty)
-        self._draws: dict[RenderStage, InstancedDraw] = {}
-        super().__init__(
-            geometry=geometry, material=material, name=name, **kwargs
-        )
-        self.collider = InstanceCollider(self)
-
-    def get_geometry_bounds(self) -> GeometryBounds | None:
-        """Group-local bounds of visible copies at the last renderer flush."""
-        return self.collider.local_bounds()
-
-    def raycast_instance(
-        self, origin: Vector3, direction: Vector3
-    ) -> tuple[float, Vector3, Instance3D] | None:
-        """Pick the nearest visible copy from the last renderer flush.
-
-        Return world distance, world hit point and the stable instance handle.
-        Call scene.renderer.flush() first to include pending scene edits.
-        """
-        return self.collider.raycast_instance(origin, direction)
+    scene: Scene | None
+    _data: InstanceCollection
+    _instance_buffer: TransformBuffer | None = None
 
     @property
     def instance_count(self) -> int:
@@ -132,16 +110,67 @@ class InstancedMesh3D(Object3D):
     def clear_instances(self) -> None:
         self._data.clear_instances()
 
-    def set_morph_weights(self, weights: tuple[float, ...]) -> None:
-        if weights:
-            raise ValueError("Instanced meshes do not support morph weights.")
+    def _commit_instances(self) -> None:
+        self._data.commit()
 
     def _mark_instances_dirty(self) -> None:
         if self.scene is not None:
             self.scene.renderer.queue_instances(self)
 
+
+class InstancedMesh3D(InstanceGroup, Object3D):
+    """One shared rigid mesh with stable handles and group-local transforms."""
+
+    __events__ = ("on_render_error",)
+
+    def __init__(
+        self,
+        geometry: Geometry,
+        material: Material,
+        name: str = "",
+        *,
+        _model: InstancedModel3D | None = None,
+        **kwargs,
+    ) -> None:
+        # The owning model already checked the context and its primitives.
+        self._model = _model
+        if _model is None:
+            validate_geometry(geometry)
+            get_graphics_capabilities().require_instancing()
+            self._data = InstanceCollection(self._mark_instances_dirty)
+        else:
+            self._data = _model._data
+        self._draws: dict[RenderStage, InstancedDraw] = {}
+        super().__init__(
+            geometry=geometry, material=material, name=name, **kwargs
+        )
+        self.collider = InstanceCollider(self)
+
+    @property
+    def instance_owner(self) -> InstancedMesh3D | InstancedModel3D:
+        """The node that owns these copies and receives picking events."""
+        return self if self._model is None else self._model
+
+    def get_geometry_bounds(self) -> GeometryBounds | None:
+        """Group-local bounds of visible copies at the last renderer flush."""
+        return self.collider.local_bounds()
+
+    def raycast_instance(
+        self, origin: Vector3, direction: Vector3
+    ) -> tuple[float, Vector3, Instance3D] | None:
+        """Pick the nearest visible copy from the last renderer flush.
+
+        Return world distance, world hit point and the stable instance handle.
+        Call scene.renderer.flush() first to include pending scene edits.
+        """
+        return self.collider.raycast_instance(origin, direction)
+
+    def set_morph_weights(self, weights: tuple[float, ...]) -> None:
+        if weights:
+            raise ValueError("Instanced meshes do not support morph weights.")
+
     def _commit_instances(self) -> None:
-        self._data.commit()
+        super()._commit_instances()
         for stage in self._draws:
             stage.ask_update()
 
@@ -159,6 +188,8 @@ class InstancedMesh3D(Object3D):
             draw = self._draws.get(stage)
             if draw is not None and draw.error is error:
                 self.dispatch("on_render_error", stage.name, error)
+                if self._model is not None:
+                    self._model.dispatch("on_render_error", stage.name, error)
 
         Clock.schedule_once(notify, 0)
 

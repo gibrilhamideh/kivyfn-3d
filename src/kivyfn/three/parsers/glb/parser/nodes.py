@@ -90,6 +90,7 @@ class GlbNodes:
                     name=primitive_name,
                     geometry=geometry,
                     material=material,
+                    material_index=primitive.material_index,
                     extras=primitive.extras.copy(),
                 )
             )

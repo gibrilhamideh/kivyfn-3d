@@ -43,6 +43,8 @@ class SceneRegistry:
         self.by_id: dict[int, SceneObject] = {}
         self.by_uid: dict[str, int] = {}
         self.by_render_id: dict[int, int] = {}
+        # The destination scene can flush a move before the source does.
+        self._render_ids: dict[int, int] = {}
         self.object_ids: set[int] = set()
 
         self._root = root
@@ -79,15 +81,17 @@ class SceneRegistry:
     ) -> None:
         self.register_id(node)
 
-        if node.uid is not None:
-            self.register_uid(node)
-
-        if node.is_renderable:
-            object3d = cast(Object3D, node)
-            object_id = id(object3d)
-
-            self.object_ids.add(object_id)
-            self.register_render_id(object3d)
+        try:
+            if node.uid is not None:
+                self.register_uid(node)
+            if node.is_renderable:
+                self.register_render_id(cast(Object3D, node))
+                self.object_ids.add(id(node))
+        except ValueError:
+            if node.uid is not None and self.by_uid.get(node.uid) == id(node):
+                self.unregister_uid(node)
+            self.unregister_id(node)
+            raise
 
     def _unregister_indexes(
         self,
@@ -222,29 +226,30 @@ class SceneRegistry:
         self,
         object3d: Object3D,
     ) -> None:
-        if object3d.render_id is None:
-            object3d.render_id = self.generate_render_id()
+        render_id = object3d.render_id
+        if render_id is not None and render_id in self.by_render_id:
+            if (
+                self.by_render_id[render_id] == id(object3d)
+                or render_id != object3d._automatic_render_id
+            ):
+                raise ValueError(f"Duplicate render_id: {render_id!r}")
+            render_id = None
 
-        if object3d.render_id in self.by_render_id:
-            raise ValueError(
-                f"Duplicate render_id: {object3d.render_id!r}"
-            )
+        # Reuse an available ID. Only engine-assigned IDs can be remapped.
+        if render_id is None:
+            render_id = self.generate_render_id()
+            object3d.render_id = render_id
+            object3d._automatic_render_id = render_id
+        elif render_id != object3d._automatic_render_id:
+            object3d._automatic_render_id = None
 
-        self.by_render_id[object3d.render_id] = id(object3d)
+        self.by_render_id[render_id] = id(object3d)
+        self._render_ids[id(object3d)] = render_id
 
-    def unregister_render_id(
-        self,
-        object3d: Object3D,
-    ) -> None:
-        if object3d.render_id is None:
-            return
-
-        self.by_render_id.pop(
-            object3d.render_id,
-            None,
-        )
-
-
+    def unregister_render_id(self, object3d: Object3D) -> None:
+        render_id = self._render_ids.pop(id(object3d), None)
+        if render_id is not None:
+            self.by_render_id.pop(render_id, None)
 
     def get_by_render_id(
         self,
@@ -279,9 +284,15 @@ class SceneRegistry:
     def generate_render_id(
         self,
     ) -> int:
-        render_id = self._next_render_id
-        self._next_render_id += 1
-        return render_id
+        # ID passes encode 24 bits and reserve zero for the background.
+        first = self._next_render_id
+        while True:
+            render_id = self._next_render_id
+            self._next_render_id = render_id % 0xFFFFFF + 1
+            if render_id not in self.by_render_id:
+                return render_id
+            if self._next_render_id == first:
+                raise ValueError("All scene render IDs are in use.")
 
     # =================================== #
     # Object API

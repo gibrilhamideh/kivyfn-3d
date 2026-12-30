@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 class Object3D(Node3D):
 
     render_id: int | None = NumericProperty(None)
+    _automatic_render_id: int | None = None
 
     geometry: Geometry = ObjectProperty()
     material: Material = ObjectProperty()

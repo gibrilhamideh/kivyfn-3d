@@ -2,8 +2,8 @@
 
 Use one scene node for many copies of a rigid mesh. All copies share the
 same geometry, material, tags and render ID. Each visible copy has its own
-position, rotation and scale relative to the node. For a forest, use a
-group for each combination of geometry and material.
+position, rotation and scale relative to the node. For a tree with
+multiple materials, see [InstancedModel3D](instanced-model.md).
 
 ## Placing and moving copies
 
@@ -110,7 +110,7 @@ copies, or `None` for an empty group. These queries do no simulation.
   independently. There is no automatic emulation.
 - Supply rigid triangles with a flat float32 vertex buffer starting with
   `(b"v_pos", 3, "float")`. Optional indices use uint16. Use separate
-  groups for separate primitives. Treat source geometry as immutable.
+  groups or InstancedModel3D for multiple primitives. Keep geometry fixed.
   Skinning and morph targets are unsupported for these copies.
 - The stage's vertex shader must use `v_pos` and declare and use
   `uniform mat4 model_mat;`. For normals use `uniform mat4 normal_mat;`.

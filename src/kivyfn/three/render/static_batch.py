@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from kivy.graphics import InstructionGroup
 
+from kivyfn.three.assets.bake import BAKE_FIELDS, BATCH_LIMIT, bake_geometry
 from kivyfn.three.assets.geometry import Geometry
 from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
 from kivyfn.three.assets.object3d import Object3D
@@ -20,17 +21,7 @@ if TYPE_CHECKING:
     from kivyfn.three.scene.registry import SceneRegistry
 
 
-# Keep both the index buffer length and vertex offsets safe for Kivy Mesh.
-_LIMIT = 65535
 _POSITION = (b"v_pos", 3, "float")
-_ATTRIBUTES = {
-    _POSITION,
-    (b"v_normal", 3, "float"),
-    (b"v_tangent", 4, "float"),
-    (b"v_uv", 2, "float"),
-    (b"v_color", 3, "float"),
-    (b"v_color", 4, "float"),
-}
 
 
 def _can_share_material(obj: Object3D) -> bool:
@@ -45,7 +36,7 @@ def _can_share_material(obj: Object3D) -> bool:
 def _compatible(g: Geometry) -> bool:
     offset = 0
     for field in g.fmt:
-        if not isinstance(field, tuple) or field not in _ATTRIBUTES:
+        if not isinstance(field, tuple) or field not in BAKE_FIELDS:
             return False
         name, size, _ = field
         if (
@@ -63,59 +54,21 @@ def _compatible(g: Geometry) -> bool:
         and g.vertices.dtype == np.float32
         and g.indices.dtype == np.uint16
         and g.vertices.ndim == g.indices.ndim == 1
-        and 0 < g.index_count <= _LIMIT
+        and 0 < g.index_count <= BATCH_LIMIT
         and g.index_count % 3 == 0
-        and 0 < g.vertex_count <= _LIMIT
+        and 0 < g.vertex_count <= BATCH_LIMIT
         and g.fmt[0] == _POSITION
     )
 
 
-def _bake(vertices: np.ndarray, obj: Object3D) -> None:
-    """Transform a private copy, including the pivot in the local matrix."""
-    matrix = obj.local_matrix.values
-    linear = matrix[:3, :3]
-    vertices[:, :3] = vertices[:, :3] @ linear.T + matrix[:3, 3]
-    offset = 3
-    for name, size, _ in obj.geometry.fmt[1:]:
-        if name in (b"v_normal", b"v_tangent"):
-            xyz = vertices[:, offset : offset + 3]
-            if name == b"v_normal":
-                xyz[:] = xyz @ np.linalg.inv(linear)
-            else:
-                xyz[:] = xyz @ linear.T
-                if np.linalg.det(linear) < 0:
-                    vertices[:, offset + 3] *= -1
-            length = np.linalg.norm(xyz, axis=1, keepdims=True)
-            np.divide(xyz, length, out=xyz, where=length > 0)
-        offset += size
-
-
 def _combine(objects: list[Object3D]) -> Geometry:
-    first = objects[0].geometry
-    rows = sum(obj.geometry.vertex_count for obj in objects)
-    count = sum(obj.geometry.index_count for obj in objects)
-    vertices = np.empty((rows, first.stride), dtype=np.float32)
-    indices = np.empty(count, dtype=np.uint16)
-    row = start = 0
+    sources = []
     for obj in objects:
         g = obj.geometry
-        end = row + g.vertex_count
-        stop = start + g.index_count
         if int(g.indices.max()) >= g.vertex_count:
             raise ValueError(f"Invalid vertex index in {obj.name!r}.")
-        vertices[row:end] = g.vertices.reshape(-1, first.stride)
-        _bake(vertices[row:end], obj)
-        np.add(g.indices, row, out=indices[start:stop])
-        row, start = end, stop
-
-    return Geometry(
-        fmt=list(first.fmt),
-        vertices=vertices.ravel(),
-        indices=indices,
-        has_tangents=first.has_tangents,
-        has_colors=first.has_colors,
-        texture=first.texture,
-    )
+        sources.append((g, obj.local_matrix.values))
+    return bake_geometry(sources)
 
 
 class _Slot(InstructionGroup):
@@ -193,8 +146,8 @@ def _runs(
         if run and (
             current is None
             or current != key
-            or rows + g.vertex_count > _LIMIT
-            or count + g.index_count > _LIMIT
+            or rows + g.vertex_count > BATCH_LIMIT
+            or count + g.index_count > BATCH_LIMIT
         ):
             yield run
             run = []

@@ -13,6 +13,7 @@ from kivyfn.three.controls.base import BaseController
 from kivyfn.three.views.transform import ViewTransform
 
 if TYPE_CHECKING:
+    from kivyfn.three.assets.instanced_model import InstancedModel3D
     from kivyfn.three.assets.instances import Instance3D
     from kivyfn.three.assets.object3d import Object3D
     from kivyfn.three.scene.scene import Scene
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class InteractionEvent:
-    target: Object3D
+    target: Object3D | InstancedModel3D
     touch: MouseMotionEvent
     origin: Vector3
     direction: Vector3
@@ -29,6 +30,7 @@ class InteractionEvent:
     point: Vector3 | None = None
     _propagation_stopped: bool = False
     instance: Instance3D | None = None
+    part: InstancedMesh3D | None = None
 
     @property
     def propagation_stopped(self) -> bool:
@@ -165,7 +167,9 @@ class RaycastPicker(BasePicker):
             if not object3d.visible_in_tree:
                 continue
 
+            target = object3d
             if isinstance(object3d, InstancedMesh3D):
+                target = object3d.instance_owner
                 picked = object3d.raycast_instance(origin, direction)
                 if picked is None:
                     continue
@@ -182,7 +186,8 @@ class RaycastPicker(BasePicker):
                 and distance < closest.distance
             ):
                 closest = InteractionEvent(
-                    target=object3d,
+                    target=target,
+                    part=object3d if target is not object3d else None,
                     touch=touch,
                     origin=origin,
                     direction=direction,
@@ -231,6 +236,9 @@ class RenderIdPicker(BasePicker):
             if hit is None:
                 return None
             event.distance, event.point, event.instance = hit
+            event.target = object3d.instance_owner
+            if event.target is not object3d:
+                event.part = object3d
         return event
 
     def read_render_id(
@@ -266,8 +274,9 @@ class InteractionController(BaseController):
         super().__init__()
 
         self.picker = picker
-        self.pressed: Object3D | None = None
+        self.pressed: Object3D | InstancedModel3D | None = None
         self._pressed_instance: Instance3D | None = None
+        self._pressed_part: InstancedMesh3D | None = None
 
     def attach(
         self,
@@ -279,6 +288,7 @@ class InteractionController(BaseController):
     def detach(self) -> None:
         self.pressed = None
         self._pressed_instance = None
+        self._pressed_part = None
         self.picker.detach()
         super().detach()
 
@@ -296,7 +306,7 @@ class InteractionController(BaseController):
 
     def dispatch_interaction(
         self,
-        target: Object3D,
+        target: Object3D | InstancedModel3D,
         event_name: str,
         event: InteractionEvent,
     ) -> None:
@@ -324,6 +334,7 @@ class InteractionController(BaseController):
 
         self.pressed = event.target
         self._pressed_instance = event.instance
+        self._pressed_part = event.part
 
         self.dispatch_interaction(
             event.target,
@@ -352,6 +363,7 @@ class InteractionController(BaseController):
             origin=origin,
             direction=direction,
             instance=self._pressed_instance,
+            part=self._pressed_part,
         )
 
         self.dispatch_interaction(
@@ -373,6 +385,7 @@ class InteractionController(BaseController):
         if ray is None:
             self.pressed = None
             self._pressed_instance = None
+            self._pressed_part = None
             return False
 
         origin, direction = ray
@@ -383,6 +396,7 @@ class InteractionController(BaseController):
             origin=origin,
             direction=direction,
             instance=self._pressed_instance,
+            part=self._pressed_part,
         )
 
         self.dispatch_interaction(
@@ -393,5 +407,6 @@ class InteractionController(BaseController):
 
         self.pressed = None
         self._pressed_instance = None
+        self._pressed_part = None
 
         return True

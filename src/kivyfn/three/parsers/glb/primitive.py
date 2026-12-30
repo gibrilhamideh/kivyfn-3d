@@ -16,3 +16,4 @@ class GlbPrimitive:
     geometry: Geometry
     material: Material
     extras: dict[str, Any] = field(default_factory=dict)
+    material_index: int | None = None
