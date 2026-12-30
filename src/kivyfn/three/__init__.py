@@ -14,3 +14,10 @@ from .graphics.capabilities import (
     GraphicsCapabilityError,
     get_graphics_capabilities,
 )
+from .collision import (
+    BoxCollider,
+    CapsuleCollider,
+    CollisionWorld3D,
+    RaycastHit,
+    SphereCollider,
+)

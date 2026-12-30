@@ -4,31 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from math import hypot
-from numbers import Real
 
 import numpy as np
 
+from kivyfn.three.math._validation import number as _number
+from kivyfn.three.math._validation import vector as _vector
 from kivyfn.three.math.quaternion import Quaternion
 from kivyfn.three.math.transform import Transform
 from kivyfn.three.math.vector import Vector3
 
 _IDENTITY = (0.0, 0.0, 0.0, 1.0)
 _UNIT = (1.0, 1.0, 1.0)
-_MAX_FLOAT = float(np.finfo(np.float32).max)
-
-
-def _number(value: float) -> float:
-    if not isinstance(value, Real) or isinstance(value, bool):
-        raise TypeError("Expected a real number.")
-    if not -_MAX_FLOAT <= value <= _MAX_FLOAT:
-        raise ValueError("Expected a finite value in the float32 range.")
-    return float(value)
-
-
-def _vector(value: Vector3) -> tuple[float, float, float]:
-    if not isinstance(value, Vector3):
-        raise TypeError("Expected a Vector3.")
-    return _number(value.x), _number(value.y), _number(value.z)
 
 
 def _scale(value: Vector3) -> tuple[float, float, float]:

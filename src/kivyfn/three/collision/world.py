@@ -1,0 +1,178 @@
+"""Opt-in, immediate collision queries in world coordinates."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import hypot, inf
+from numbers import Real
+from typing import TypeVar
+
+from kivyfn.three.math._validation import vector
+from kivyfn.three.math.vector import Vector3
+
+from .grid import SpatialHash
+from .raycast import intersect_ray
+from .shapes import (
+    BoxCollider,
+    CapsuleCollider,
+    ShapeCollider,
+    SphereCollider,
+    positive,
+)
+
+_SHAPES = (BoxCollider, CapsuleCollider, SphereCollider)
+_Shape = TypeVar("_Shape", BoxCollider, CapsuleCollider, SphereCollider)
+
+
+def _distance(value: float) -> float:
+    if not isinstance(value, Real) or isinstance(value, bool):
+        raise TypeError("max_distance must be a real number.")
+    if not value >= 0:
+        raise ValueError("max_distance must be nonnegative.")
+    return float(value)
+
+
+@dataclass(frozen=True, slots=True)
+class RaycastHit:
+    collider: ShapeCollider
+    distance: float
+    point: Vector3
+    normal: Vector3
+
+
+class CollisionWorld3D:
+    """Index explicit world-space shapes independently of camera visibility."""
+
+    def __init__(self, cell_size: float = 2.0) -> None:
+        self._grid = SpatialHash(positive(cell_size))
+        self._order: dict[ShapeCollider, int] = {}
+        self._next = 0
+        self._candidates = 0
+
+    def __len__(self) -> int:
+        return len(self._order)
+
+    @property
+    def cell_size(self) -> float:
+        return self._grid.size
+
+    @property
+    def last_candidate_count(self) -> int:
+        """Distinct broad-phase candidates before filters and exact tests."""
+        return self._candidates
+
+    def add(self, collider: _Shape) -> _Shape:
+        if not isinstance(collider, _SHAPES):
+            raise TypeError("Expected a box, sphere or capsule collider.")
+        if collider._world is not None:
+            raise ValueError("Collider already belongs to a world.")
+        self._grid.add(collider)
+        self._order[collider] = self._next
+        self._next += 1
+        collider._world = self
+        return collider
+
+    def remove(self, collider: ShapeCollider) -> None:
+        if collider not in self._order:
+            raise ValueError("Collider does not belong to this world.")
+        self._grid.discard(collider)
+        del self._order[collider]
+        collider._world = None
+
+    def clear(self) -> None:
+        for collider in self._order:
+            collider._world = None
+        self._order.clear()
+        self._grid = SpatialHash(self.cell_size)
+        self._next = self._candidates = 0
+
+    def _move(self, collider, bounds):
+        self._grid.move(collider, bounds)
+
+    def _filter(self, candidates, layer_mask, include_triggers, ignore):
+        if isinstance(layer_mask, bool) or not isinstance(layer_mask, int):
+            raise TypeError("layer_mask must be an integer mask.")
+        if not isinstance(include_triggers, bool):
+            raise TypeError("include_triggers must be a bool.")
+        if ignore is not None and not isinstance(ignore, ShapeCollider):
+            raise TypeError("ignore must be one collider or None.")
+        # Scanning registered shapes bounds the cost of oversized queries.
+        if candidates is None:
+            candidates = self._order
+        self._candidates = len(candidates)
+        for item in candidates:
+            if item is ignore or not item._enabled:
+                continue
+            if not include_triggers and item._is_trigger:
+                continue
+            if layer_mask & (1 << item._layer):
+                yield item
+
+    def overlap(
+        self,
+        collider: ShapeCollider,
+        *,
+        layer_mask: int = -1,
+        include_triggers: bool = True,
+        ignore: ShapeCollider | None = None,
+    ) -> tuple[ShapeCollider, ...]:
+        """Return touching shapes in registration order, excluding self."""
+        if not isinstance(collider, _SHAPES):
+            raise TypeError("Expected a shape collider.")
+        candidates = self._grid.overlap(collider._bounds)
+        items = self._filter(candidates, layer_mask, include_triggers, ignore)
+        hits = [
+            item
+            for item in items
+            if item is not collider and collider._overlaps(item)
+        ]
+        hits.sort(key=self._order.__getitem__)
+        return tuple(hits)
+
+    def overlap_box(self, center: Vector3, size: Vector3, **filters):
+        return self.overlap(BoxCollider(center, size), **filters)
+
+    def overlap_sphere(self, center: Vector3, radius: float, **filters):
+        return self.overlap(SphereCollider(center, radius), **filters)
+
+    def overlap_capsule(
+        self, center: Vector3, radius: float, height: float, **filters
+    ):
+        query = CapsuleCollider(center, radius, height)
+        return self.overlap(query, **filters)
+
+    def raycast(
+        self,
+        origin: Vector3,
+        direction: Vector3,
+        max_distance: float = inf,
+        *,
+        layer_mask: int = -1,
+        include_triggers: bool = True,
+        ignore: ShapeCollider | None = None,
+    ) -> RaycastHit | None:
+        """Return the nearest hit. Distances are measured in world units."""
+        point = vector(origin)
+        axis = vector(direction)
+        length = hypot(*axis)
+        if not length:
+            raise ValueError("Ray direction cannot be zero.")
+        unit = tuple(v / length for v in axis)
+        limit = _distance(max_distance)
+        candidates = self._grid.ray(point, unit, limit)
+        items = self._filter(candidates, layer_mask, include_triggers, ignore)
+        best = None
+        for item in items:
+            hit = intersect_ray(item, point, unit, limit)
+            if hit is None:
+                continue
+            distance, normal = hit
+            # Registered order breaks ties regardless of grid traversal.
+            candidate = distance, self._order[item], item, normal
+            if best is None or candidate < best:
+                best = candidate
+        if best is None:
+            return None
+        distance, _, shape, normal = best
+        position = Vector3(*point) + Vector3(*unit) * distance
+        return RaycastHit(shape, distance, position, Vector3(*normal))
