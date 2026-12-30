@@ -48,7 +48,8 @@ preserves each copy's visibility. Use `clear_instances()` to remove all.
 Transform properties return snapshots. Use `set_translation(Vector3(...))`,
 `set_rotation(quaternion)` and `set_scale(Vector3(...))` for absolute edits.
 Use nonzero scale on every axis. The group's own transform moves all
-copies without uploading their individual transforms.
+copies. With [frustum culling](frustum-culling.md) enabled, a move can
+change which rows the renderer uploads for each view.
 
 ## Updating many translations
 
@@ -74,8 +75,9 @@ def animate(seconds):
 
 After removing a copy, remove its row from your input array too. Keep
 rows for hidden copies. Insertions and removals can require repacking.
-The renderer coalesces edits at flush time. It shares GPU buffers across
-passes and uploads only the span of changed visible rows when possible.
+The renderer coalesces edits at flush time. By default it shares GPU
+buffers across passes and uploads only the span of changed visible rows
+when possible.
 Each visible row occupies 48 bytes. A gap of several undrawn revisions
 requires uploading all visible rows once.
 
@@ -123,9 +125,10 @@ copies, or `None` for an empty group. These queries do no simulation.
   `(mesh, stage_name, error)` on a later Kivy clock tick. After correcting
   the shader or restoring graphics support, call `mesh.retry_render()`.
 - Prefer opaque or alpha-tested geometry. Instances draw in insertion
-  order with no per-copy transparency sorting or automatic culling.
-  Place objects that need interleaved ordering in separate draws.
+  order with no per-copy transparency sorting. Place objects that need
+  interleaved ordering in separate draws. Enable `frustum_culling=True`
+  at construction to skip copies outside each view.
 - After a flush, `scene.renderer.get_stats("main")` counts visible copies
-  and estimates one draw per nonempty group per pass. A cubemap repeats
-  that draw on six faces. Instancing reduces submissions and keeps one
+  and estimates one draw per nonempty group per pass. A cubemap draws
+  on each nonempty face. Instancing reduces submissions and keeps one
   copy of the geometry. Triangle and pixel work still depend on the scene.

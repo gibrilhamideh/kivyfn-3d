@@ -53,6 +53,7 @@ class RenderStats:
     visible_instances: int
     estimated_draw_calls: int
     triangles: int
+    culled_instances: int = 0
 
 
 class Renderer(EventDispatcher):
@@ -115,7 +116,9 @@ class Renderer(EventDispatcher):
         """Inspect the last flushed state without scheduling or drawing.
 
         Count source objects and visible mesh copies per stage, even when
-        they share a draw. Cubemap faces repeat draws and triangles.
+        they share a draw. Count a copy once across cubemap faces, but
+        estimate draws and triangles for each face separately. Manually
+        hidden copies do not contribute to culled_instances.
         Custom instructions and Kivy UI are excluded.
         This walks the live bindings only when requested.
         """
@@ -125,7 +128,7 @@ class Renderer(EventDispatcher):
         else:
             stages = (registry.require(stage_name),)
 
-        passes = visible = draws = triangles = 0
+        passes = visible = draws = triangles = culled = 0
         for stage in stages:
             if stage.name in self.hidden:
                 continue
@@ -140,24 +143,27 @@ class Renderer(EventDispatcher):
             )
             batched = self._batches.draws(stage, attached)
             for instance, sources in chain(ordinary, batched):
-                copies = 1
                 geometry = instance.geometry
                 indices = geometry.index_count
                 if instance.instanced is not None:
-                    copies = sources = instance.instanced.count
-                    if not copies:
-                        continue
-                    indices = indices or geometry.vertex_count
+                    draw = instance.instanced
+                    shown, skipped, calls, rows = draw.counts()
+                    visible += shown
+                    culled += skipped
+                    draws += calls
+                    elements = indices or geometry.vertex_count
+                    triangles += rows * (elements // 3)
+                    continue
                 visible += sources
                 if not indices:
                     continue
                 draws += count
                 if geometry.mode == "triangles":
-                    triangles += count * copies * (indices // 3)
+                    triangles += count * (indices // 3)
                 elif geometry.mode in ("triangle_strip", "triangle_fan"):
                     triangles += count * max(0, indices - 2)
 
-        return RenderStats(passes, visible, draws, triangles)
+        return RenderStats(passes, visible, draws, triangles, culled)
 
     # =================================== #
     # Contexts

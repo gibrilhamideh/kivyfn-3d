@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from math import isfinite
+from numbers import Real
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -18,6 +20,7 @@ from kivyfn.three.math.vector import Vector3
 
 if TYPE_CHECKING:
     from kivyfn.three.assets.instanced_model import InstancedModel3D
+    from kivyfn.three.render.culling import InstanceCulling
     from kivyfn.three.render.instanced import InstancedDraw, TransformBuffer
     from kivyfn.three.render.stage import RenderStage
     from kivyfn.three.scene.scene import Scene
@@ -71,6 +74,40 @@ class InstanceGroup:
     scene: Scene | None
     _data: InstanceCollection
     _instance_buffer: TransformBuffer | None = None
+    _culling: InstanceCulling | None = None
+
+    def _init_instances(
+        self,
+        geometry: tuple[Geometry, ...],
+        frustum_culling: bool,
+        cell_size: float | None,
+    ) -> None:
+        if not isinstance(frustum_culling, bool):
+            raise TypeError("frustum_culling must be a bool.")
+        if cell_size is not None:
+            if isinstance(cell_size, bool) or not isinstance(cell_size, Real):
+                raise TypeError("cell_size must be a real number.")
+            if not isfinite(cell_size) or cell_size <= 0:
+                raise ValueError("cell_size must be finite and positive.")
+            if not frustum_culling:
+                raise ValueError("cell_size requires frustum_culling=True.")
+            cell_size = float(cell_size)
+
+        self._data = InstanceCollection(self._mark_instances_dirty)
+        if frustum_culling:
+            from kivyfn.three.render.culling import InstanceCulling
+
+            self._culling = InstanceCulling(self._data, geometry, cell_size)
+
+    @property
+    def frustum_culling(self) -> bool:
+        """Whether each view filters the group's visible copies."""
+        return self._culling is not None
+
+    @property
+    def cell_size(self) -> float | None:
+        """Optional grid spacing in group-local units."""
+        return self._culling.cell_size if self._culling else None
 
     @property
     def instance_count(self) -> int:
@@ -129,6 +166,8 @@ class InstancedMesh3D(InstanceGroup, Object3D):
         material: Material,
         name: str = "",
         *,
+        frustum_culling: bool = False,
+        cell_size: float | None = None,
         _model: InstancedModel3D | None = None,
         **kwargs,
     ) -> None:
@@ -137,9 +176,10 @@ class InstancedMesh3D(InstanceGroup, Object3D):
         if _model is None:
             validate_geometry(geometry)
             get_graphics_capabilities().require_instancing()
-            self._data = InstanceCollection(self._mark_instances_dirty)
+            self._init_instances((geometry,), frustum_culling, cell_size)
         else:
             self._data = _model._data
+            self._culling = _model._culling
         self._draws: dict[RenderStage, InstancedDraw] = {}
         super().__init__(
             geometry=geometry, material=material, name=name, **kwargs

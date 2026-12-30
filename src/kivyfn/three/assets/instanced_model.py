@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from kivy.properties import BooleanProperty
 
 from kivyfn.three.assets.instanced_mesh import InstancedMesh3D, InstanceGroup
-from kivyfn.three.assets.instances import Instance3D, InstanceCollection
+from kivyfn.three.assets.instances import Instance3D
 from kivyfn.three.graph.node import Node3D
 from kivyfn.three.graphics.capabilities import get_graphics_capabilities
 from kivyfn.three.math.vector import Vector3
@@ -38,13 +38,16 @@ class InstancedModel3D(InstanceGroup, Node3D):
         scene: int | GlbScene | None = None,
         tags: set[str] | None = None,
         new_material: bool = True,
+        frustum_culling: bool = False,
+        cell_size: float | None = None,
         **kwargs,
     ) -> None:
         from kivyfn.three.assets.model_parts import build_parts
 
         get_graphics_capabilities().require_instancing()
         sources = build_parts(blueprint, scene, new_material=new_material)
-        self._data = InstanceCollection(self._mark_instances_dirty)
+        geometry = tuple(source.geometry for source in sources)
+        self._init_instances(geometry, frustum_culling, cell_size)
         self._parts: tuple[InstancedMesh3D, ...] = ()
         super().__init__(name=name, **kwargs)
         extra = set(tags or ())

@@ -118,7 +118,8 @@ class View(EventDispatcher):
 
     def get_camera_position(self) -> list[float]:
         position = self.position
-        return [position.x, position.y, position.z]
+        # Kivy chooses the GL uniform type from the first component.
+        return [float(position.x), float(position.y), float(position.z)]
 
     def tan_half_fov(self) -> float:
         return math.tan(math.radians(self.fov) / 2.0)

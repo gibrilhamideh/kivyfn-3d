@@ -396,6 +396,11 @@ class TextureCubeTarget(BaseTargetContext):
     # =================================== #
 
     @property
+    def bound_face(self) -> CubeFaceName | None:
+        """The face currently receiving draws, or None outside the pass."""
+        return self._bound_face
+
+    @property
     def faces(
         self,
     ) -> dict[CubeFaceName, TextureCubeFace]:

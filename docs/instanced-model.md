@@ -62,14 +62,16 @@ Source geometry stays unchanged.
 - Constructor tags extend each part's blueprint tags. `forest.tag("shadow")`
   and `forest.untag("shadow")` apply to every part. `forest.set_tags(tags)`
   replaces all part tags. For selective stages, tag individual parts.
-- The parts share one GPU transform buffer across all stages. A visible
-  copy uses 48 bytes of transform data regardless of the number of parts.
+- By default the parts share one GPU transform buffer across all stages.
+  With [frustum culling](frustum-culling.md), they share one stream per
+  view. Each copy uses 48 bytes per stream regardless of the part count.
 
 In a single pass with three visible parts and 1,000 trees,
 `forest.visible_instance_count` is 1,000. The renderer reports 3,000
 visible mesh instances and estimates three draws. Additional passes such
 as shadows repeat the relevant draws. Triangle work still scales with
-the visible copies. There is no automatic culling or LOD.
+the visible copies. Set `frustum_culling=True` to skip trees outside each
+view. Level of detail stays unchanged.
 
 ## Pick one tree
 

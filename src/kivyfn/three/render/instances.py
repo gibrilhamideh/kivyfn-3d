@@ -269,6 +269,9 @@ class RenderInstanceManager:
         model = world.to_uniform()
         for instance in instances.values():
             instance.bind_transform.sync_uniforms(model, normal)
+            draw = instance.instanced
+            if draw is not None and draw.visibility is not None:
+                draw.visibility.set_model(object3d, model)
 
     def sync_material(
         self,

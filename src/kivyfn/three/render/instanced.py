@@ -1,4 +1,4 @@
-"""Kivy callbacks for one instanced node, with one VAO per stage."""
+"""Kivy callbacks for one instanced node, with private vertex arrays."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
     from kivyfn.three.assets.instances import InstanceCollection
     from kivyfn.three.graphics.gl.instancing import Instancing
+    from kivyfn.three.render.culling import StageVisibility, ViewRows
     from kivyfn.three.render.stage import RenderStage
 
 
@@ -29,7 +30,7 @@ def _upload(api, target, name, data, usage=gl.GL_STATIC_DRAW) -> None:
 
 
 class TransformBuffer:
-    """One dynamic buffer for every part and stage of an instance group."""
+    """One dynamic buffer per distinct stream of transforms."""
 
     def __init__(self) -> None:
         self.users = 0
@@ -55,7 +56,7 @@ class TransformBuffer:
         if not self.name:
             raise RuntimeError("Could not allocate instance transforms.")
 
-    def update(self, data: InstanceCollection) -> None:
+    def update(self, data: InstanceCollection | ViewRows) -> None:
         if data.revision == self.revision:
             return
         rows = data.matrices
@@ -129,10 +130,17 @@ class InstancedDraw:
         other = next(iter(source._draws.values()), None)
         self.buffers = other.buffers if other is not None else _Buffers()
         owner = source.instance_owner
-        if owner._instance_buffer is None:
-            owner._instance_buffer = TransformBuffer()
-        self.transforms = owner._instance_buffer
-        self.transforms.users += 1
+        self.visibility: StageVisibility | None = None
+        self._face_arrays = None
+        if owner._culling is None:
+            if owner._instance_buffer is None:
+                owner._instance_buffer = TransformBuffer()
+            self.transforms = owner._instance_buffer
+            self.transforms.users += 1
+        else:
+            self.visibility = owner._culling.acquire(stage, source)
+            if stage.is_texture_cube:
+                self._face_arrays = {}
         self._vao = None
         self._key = None
         self._layout = None
@@ -141,11 +149,14 @@ class InstancedDraw:
         source._draws[stage] = self
         self.retry()
 
-    @property
-    def count(self) -> int:
+    def counts(self) -> tuple[int, int, int, int]:
         if self.error is not None:
-            return 0
-        return len(self.source._data.matrices)
+            return 0, 0, 0, 0
+        if self.visibility is not None:
+            return self.visibility.counts()
+        n = len(self.source._data.matrices)
+        passes = self.stage.target.frame_count if n else 0
+        return n, 0, passes, n * passes
 
     def retry(self) -> None:
         self.error = None
@@ -170,9 +181,13 @@ class InstancedDraw:
         self._fail(error)
 
     def _release_array(self) -> None:
-        if self._vao is not None:
+        if self._face_arrays is not None:
+            for vao in self._face_arrays.values():
+                vao.close()
+            self._face_arrays.clear()
+        elif self._vao is not None:
             self._vao.close()
-            self._vao = None
+        self._vao = None
         self._key = None
 
     def close(self) -> None:
@@ -182,10 +197,13 @@ class InstancedDraw:
         del self.source._draws[self.stage]
         if not self.source._draws:
             self.buffers.release()
-        self.transforms.users -= 1
-        if not self.transforms.users:
-            self.transforms.release()
-            self.source.instance_owner._instance_buffer = None
+        if self.visibility is not None:
+            self.visibility.remove(self.source)
+        else:
+            self.transforms.users -= 1
+            if not self.transforms.users:
+                self.transforms.release()
+                self.source.instance_owner._instance_buffer = None
         if self._enabled:
             self.stage.release_instancing(self)
             self._enabled = False
@@ -232,10 +250,16 @@ class InstancedDraw:
             gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, index)
 
     def draw(self, *_) -> None:
-        count = self.count
-        if not count:
+        if self.error is not None:
             return
         try:
+            data = self.source._data
+            if self.visibility is not None:
+                data = self.visibility.current()
+                self.transforms = data.buffer
+            count = len(data.matrices)
+            if not count:
+                return
             api = get_instancing()
             program = GL.get_int(gl.GL_CURRENT_PROGRAM)
             if not program or not self.stage.program.success:
@@ -250,13 +274,21 @@ class InstancedDraw:
             )
             if self._key != key or self._layout is not self.buffers.names:
                 self._release_array()
+            # Each face can select different rows. The transform buffer
+            # bound to the row attributes is part of the VAO's state.
+            if self._face_arrays is not None:
+                self._vao = self._face_arrays.get(self.transforms)
+            configure = self._vao is None
+            if configure:
                 self._vao = api.create_vertex_array()
+                if self._face_arrays is not None:
+                    self._face_arrays[self.transforms] = self._vao
             with self._vao.bind():
-                if self._key is None:
+                if configure:
                     self._configure(api, program)
                     self._layout = self.buffers.names
                     self._key = key
-                self.transforms.update(self.source._data)
+                self.transforms.update(data)
                 gl.glUniform1i(self._flag, 1)
                 try:
                     if self.buffers.index_count:
