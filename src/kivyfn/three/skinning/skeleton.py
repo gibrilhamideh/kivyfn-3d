@@ -10,6 +10,7 @@ from kivyfn.three.math.matrix import Matrix4
 from kivyfn.three.math.quaternion import Quaternion
 from kivyfn.three.math.transform import Transform
 from kivyfn.three.math.vector import Vector3
+from kivyfn.three.skinning.hierarchy import BoneHierarchy
 
 
 @dataclass(slots=True)
@@ -32,6 +33,9 @@ class Skeleton:
     bone_world_array: np.ndarray = field(
         init=False,
         repr=False,
+    )
+    _hierarchy: BoneHierarchy | None = field(
+        init=False, repr=False, compare=False
     )
 
     def __post_init__(
@@ -122,6 +126,8 @@ class Skeleton:
             axis=0,
         )
 
+        self._hierarchy = BoneHierarchy.create(self.parent_bone_indices)
+
     @property
     def bone_count(
         self,
@@ -197,25 +203,26 @@ class Skeleton:
         self,
         root_world_matrix: Matrix4,
     ) -> None:
-        parent_bone_indices = self.parent_bone_indices
-        bone_local_array = self.bone_local_array
-        bone_world_array = self.bone_world_array
-        root_world = root_world_matrix.values
+        parents = self.parent_bone_indices
+        local = self.bone_local_array
+        world = self.bone_world_array
+        root = root_world_matrix.values
+        hierarchy = self._hierarchy
 
-        for bone_index in range(
-            self.bone_count,
+        # Public arrays can be replaced or edited in place. Only reuse the
+        # original layout while its parent links and precision still match.
+        if (
+            hierarchy is not None
+            and type(local) is np.ndarray
+            and type(world) is np.ndarray
+            and local.shape == world.shape == (self.bone_count, 4, 4)
+            and local.dtype == world.dtype == np.float32
+            and np.array_equal(parents, hierarchy.parents)
         ):
-            parent_bone_index = int(
-                parent_bone_indices[bone_index],
-            )
+            hierarchy.sync(root, local, world)
+            return
 
-            if parent_bone_index < 0:
-                bone_world_array[bone_index] = (
-                    root_world
-                    @ bone_local_array[bone_index]
-                )
-            else:
-                bone_world_array[bone_index] = (
-                    bone_world_array[parent_bone_index]
-                    @ bone_local_array[bone_index]
-                )
+        for index in range(self.bone_count):
+            parent = int(parents[index])
+            source = root if parent < 0 else world[parent]
+            world[index] = source @ local[index]
