@@ -46,7 +46,7 @@ class SceneRegistry:
         self.object_ids: set[int] = set()
 
         self._root = root
-        self._graph: list[SceneObject] = []
+        self._graph: list[SceneObject] = [root]
 
 
     def __len__(
@@ -322,6 +322,9 @@ class SceneRegistry:
         self,
         node_ids: set[int],
     ) -> list[SceneObject]:
+        # The scene root owns the whole graph but has no registry entry.
+        if id(self._root) in node_ids:
+            return self._graph.copy()
 
         # NOTE: performance
         # Compressing dirty transform spans removed 83.3% of node visits.

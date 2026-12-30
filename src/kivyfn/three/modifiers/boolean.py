@@ -134,7 +134,7 @@ class BooleanModifier:
             geometry=result_geometry,
             material=material or base.material,
             transform=base.transform.copy(),
-            pivot=base.pivot,
+            origin=base.origin.copy(),
         )
 
     def _apply_geometries(
@@ -220,7 +220,7 @@ class BooleanModifier:
                 "Boolean cutters must be Geometry or Object3D instances."
             )
 
-        base_inverse = base.world_matrix.inverse()
+        base_inverse = base.world_matrix.copy().inverse()
         matrix = base_inverse @ cutter.world_matrix
 
         return _transform_geometry(

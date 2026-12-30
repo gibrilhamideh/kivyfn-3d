@@ -373,6 +373,8 @@ class Renderer(EventDispatcher):
             if node.is_skinned_model:
                 model = cast(SkinnedModel3D, node)
                 model.mark_bones_dirty(queue=False)
+                # An ancestor can move between animation samples.
+                self._skinned_model_queue.add(node_id)
 
             if node_id in object_ids:
                 dirty_object_ids.add(

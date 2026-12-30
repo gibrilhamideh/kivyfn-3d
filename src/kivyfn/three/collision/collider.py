@@ -127,7 +127,7 @@ class Collider(EventDispatcher):
         ray_origin,
         ray_direction,
     ):
-        inverse = self.world_matrix.inverse()
+        inverse = self.world_matrix.copy().inverse()
 
         local_origin_raw = inverse.transform_point(ray_origin)
 

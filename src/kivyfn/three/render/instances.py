@@ -139,6 +139,12 @@ class RenderInstanceManager:
             stage=stage,
         )
 
+        # A late stage or retag can create a binding while the pose is held.
+        if isinstance(object3d, SkinnedMesh3D):
+            palette = object3d.skin_palette
+            if palette.joint_count:
+                instance.sync_skin(skin_palette=palette)
+
         stage.add(
             instance.group,
         )
