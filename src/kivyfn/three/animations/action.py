@@ -6,6 +6,7 @@ from kivy.event import EventDispatcher
 
 from kivyfn.three.animations.channel import BoundAnimationChannel
 from kivyfn.three.animations.clip import AnimationClip
+from kivyfn.three.animations.packed import PackedPose
 from kivyfn.three.animations.pose import apply_bone_pose
 
 
@@ -36,6 +37,7 @@ class AnimationAction(EventDispatcher):
 
         self.clip = clip
         self.channels = channels
+        self._packed_pose = PackedPose.create(channels)
 
         self.time = time
         self.speed = speed
@@ -144,6 +146,7 @@ class AnimationAction(EventDispatcher):
 
         self.unbind()
         self.channels = ()
+        self._packed_pose = None
 
     def set_fps(
         self,
@@ -199,6 +202,11 @@ class AnimationAction(EventDispatcher):
 
     def update(self) -> None:
         self._require_alive()
+
+        if self._packed_pose is not None:
+            if self._packed_pose.apply(self.channels, self.time):
+                return
+            self._packed_pose = None
 
         if apply_bone_pose(self.channels, self.time):
             return

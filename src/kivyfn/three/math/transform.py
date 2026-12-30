@@ -258,17 +258,14 @@ class Transform:
         with direct scalar math and no allocations.
         """
 
-        values = self.matrix.values
+        q, s = self.rotation, self.scale
+        self._write_basis(
+            self.matrix.values, q.x, q.y, q.z, q.w, s.x, s.y, s.z
+        )
 
-        sx = self.scale.x
-        sy = self.scale.y
-        sz = self.scale.z
-
-        x = self.rotation.x
-        y = self.rotation.y
-        z = self.rotation.z
-        w = self.rotation.w
-
+    @staticmethod
+    def _write_basis(values, x, y, z, w, sx, sy, sz) -> None:
+        """Write one affine basis or a stack with the bone axis last."""
         xx = x * x
         yy = y * y
         zz = z * z
