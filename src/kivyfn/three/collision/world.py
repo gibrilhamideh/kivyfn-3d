@@ -19,9 +19,18 @@ from .shapes import (
     SphereCollider,
     positive,
 )
+from .sweep import contact_point, sweep
 
 _SHAPES = (BoxCollider, CapsuleCollider, SphereCollider)
 _Shape = TypeVar("_Shape", BoxCollider, CapsuleCollider, SphereCollider)
+
+
+def _unit(direction: Vector3):
+    axis = vector(direction)
+    length = hypot(*axis)
+    if not length:
+        raise ValueError("Cast direction cannot be zero.")
+    return tuple(v / length for v in axis)
 
 
 def _distance(value: float) -> float:
@@ -153,11 +162,7 @@ class CollisionWorld3D:
     ) -> RaycastHit | None:
         """Return the nearest hit. Distances are measured in world units."""
         point = vector(origin)
-        axis = vector(direction)
-        length = hypot(*axis)
-        if not length:
-            raise ValueError("Ray direction cannot be zero.")
-        unit = tuple(v / length for v in axis)
+        unit = _unit(direction)
         limit = _distance(max_distance)
         candidates = self._grid.ray(point, unit, limit)
         items = self._filter(candidates, layer_mask, include_triggers, ignore)
@@ -176,3 +181,65 @@ class CollisionWorld3D:
         distance, _, shape, normal = best
         position = Vector3(*point) + Vector3(*unit) * distance
         return RaycastHit(shape, distance, position, Vector3(*normal))
+
+    def sphere_cast(
+        self,
+        center: Vector3,
+        radius: float,
+        direction: Vector3,
+        max_distance: float = inf,
+        **filters,
+    ) -> RaycastHit | None:
+        """Sweep a sphere and return the first contact on a target."""
+        shape = SphereCollider(center, radius)
+        return self._cast(shape, direction, max_distance, **filters)
+
+    def capsule_cast(
+        self,
+        center: Vector3,
+        radius: float,
+        height: float,
+        direction: Vector3,
+        max_distance: float = inf,
+        **filters,
+    ) -> RaycastHit | None:
+        """Sweep an upright capsule. Height includes both caps."""
+        shape = CapsuleCollider(center, radius, height)
+        return self._cast(shape, direction, max_distance, **filters)
+
+    def _cast(
+        self,
+        shape,
+        direction,
+        max_distance,
+        accept=None,
+        /,
+        *,
+        layer_mask=-1,
+        include_triggers=True,
+        ignore=None,
+    ):
+        unit = _unit(direction)
+        limit = _distance(max_distance)
+        r = shape._radius
+        extents = r, r + shape._core[1], r
+        point = shape._center
+        candidates = self._grid.ray(point, unit, limit, extents)
+        items = self._filter(candidates, layer_mask, include_triggers, ignore)
+        best = None
+        for item in items:
+            hit = sweep(shape, item, unit, limit)
+            if hit is None:
+                continue
+            distance, normal = hit
+            if accept is not None and not accept(unit, normal):
+                continue
+            candidate = distance, self._order[item], item, normal
+            if best is None or candidate < best:
+                best = candidate
+        if best is None:
+            return None
+        distance, _, target, normal = best
+        center = tuple(p + d * distance for p, d in zip(point, unit))
+        contact = contact_point(target, center, normal)
+        return RaycastHit(target, distance, contact, Vector3(*normal))

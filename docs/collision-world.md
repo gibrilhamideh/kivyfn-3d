@@ -82,10 +82,74 @@ owner leaves the world. You can temporarily set `collider.enabled = False`.
   from 0 through 31, default 0. Use `(1 << 2) | (1 << 5)` for layers 2 and 5.
   Pass one collider to `ignore`. Disabled targets are always skipped.
 
-These tests sample the current positions. They do not sweep a moving
-character, resolve penetration, apply forces or guarantee that fast motion
-cannot pass through a thin wall. Keep using the existing mesh picker for
-triangle-level rendering queries.
+## Sweeping a shape
+
+Use `sphere_cast(center, radius, direction, max_distance)` to move a
+camera volume or `capsule_cast(center, radius, height, direction,
+max_distance)` to test an upright player. Both return the first
+`RaycastHit` or `None`. Ray filters, direction normalization, travel
+limits and registration order apply. These casts test the entire path
+against stationary boxes, spheres and vertical capsules. No shape moves
+during the query. Use the existing picker for triangle-level queries.
+
+`distance` measures travel of the center. `point` lies on the target.
+When the cast starts touching or inside a target the distance is zero,
+even for outward motion. The normal points along a minimum separation
+direction. For a center inside the core the nearest face wins, with
+X, Y, Z breaking ties.
+
+Use the world and player from the first example. A short camera arm
+keeps the view in front of the trunk. Start the arm at a clear pivot.
+
+```python
+pivot = player.center + Vector3(0, 0.6, 0)
+back = Vector3(0, 0, -1)
+reach = 4.0
+hit = world.sphere_cast(
+    pivot, 0.2, back, reach, ignore=player, include_triggers=False
+)
+arm = reach if hit is None else max(0, hit.distance - 0.02)
+camera_position = pivot + back * arm
+assert arm < reach
+```
+
+## Moving a character
+
+```python
+from kivyfn.three import BoxCollider, CharacterController3D
+
+ground = BoxCollider(Vector3(0, -0.5, 0), Vector3(20, 1, 20))
+world.add(ground)
+controller = CharacterController3D(world, player)
+travel = controller.move(Vector3(0, -0.1, -10))
+assert controller.is_grounded
+assert -2 < travel.z < 0
+assert controller.contacts[-1].collider is tree
+```
+
+Pass a world displacement each simulation step, usually velocity times
+elapsed seconds. The game supplies gravity, jump velocity and input.
+`move` updates the capsule center and returns the actual movement including
+any initial correction. Synchronize your visual node with the center or
+subtract half the capsule height for a character with a pivot at its feet.
+
+The capsule may be unregistered or registered in this world. The controller
+ignores itself and triggers, and uses the selected `layer_mask` (all by
+default). During a move, it sweeps up to each obstacle, then slides the
+remaining motion along the surface. Moving away from a wall is allowed.
+`contacts` records blocking hits from the last move in order. Their
+distances are relative to each segment. The optional `skin_width` leaves
+up to that distance along the approach. It defaults to zero and must be
+smaller than the capsule radius.
+
+`is_grounded` checks support at the final position, including the skin
+margin, on surfaces up to 45 degrees from horizontal. Call
+`move(Vector3.zero())` to refresh after a teleport. The controller handles
+initial overlaps by pushing out of the deepest contact first. If recovery
+fails, `stuck` is true and the position stays unchanged. Recovery and
+sliding each take up to `max_iterations` passes (default 6). At the slide
+limit the controller drops any remaining motion. It does not climb steps
+automatically, carry the player with moving platforms or simulate forces.
 
 ## Choosing a cell size
 
@@ -102,4 +166,6 @@ Set a finite interaction distance when you only need nearby objects.
 
 Run `uv run playground benchmarks collision` in KivyFN Playground to compare
 a seeded forest route against exhaustive checks. Index construction and
-query times are reported separately.
+query times are reported separately. Add `--sweeps` for a player capsule
+and a camera sphere. The benchmark checks the two casts independently of
+controller movement and rendering.

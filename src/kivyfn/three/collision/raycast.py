@@ -1,6 +1,6 @@
 """First contact of a unit world ray with a closed primitive."""
 
-from math import copysign, hypot, inf, sqrt
+from math import copysign, hypot, inf, sqrt, ulp
 
 from .shapes import _ROUND_UP, BoxCollider
 
@@ -44,10 +44,24 @@ def _entry(x, y, z, dx, dy, dz, radius):
     # Use the perpendicular distance to the line. Subtracting squared
     # distances along a long ray can erase the entire radius.
     a, b, c = y * dz - z * dy, z * dx - x * dz, x * dy - y * dx
-    offset = hypot(a, b, c) / radius
-    if offset > _ROUND_UP:
+    offset = hypot(a, b, c)
+    if offset and abs(offset - radius) <= 8 * ulp(max(along, radius)):
+        # Near tangency the cross products can cancel. Bound roundoff
+        # using those terms, independent of travel on a parallel axis.
+        scale = max(
+            radius,
+            abs(y * dz),
+            abs(z * dy),
+            abs(z * dx),
+            abs(x * dz),
+            abs(x * dy),
+            abs(y * dx),
+        )
+        if abs(offset - radius) <= 8 * ulp(scale):
+            radius = offset
+    if offset > radius:
         return None
-    chord = radius * sqrt(max(0.0, 1 - offset * offset))
+    chord = sqrt((radius - offset) * (radius + offset))
     # Reconstruct the normal from the closest point and half chord.
     normal = (
         (dy * c - dz * b - chord * dx) / radius,
@@ -57,12 +71,10 @@ def _entry(x, y, z, dx, dy, dz, radius):
     return max(0.0, along - chord), normal
 
 
-def _rounded(shape, origin, direction):
-    cx, cy, cz = shape._center
+def _rounded(center, half, r, origin, direction):
+    cx, cy, cz = center
     x, y, z = origin[0] - cx, origin[1] - cy, origin[2] - cz
     dx, dy, dz = direction
-    r = shape._radius
-    half = shape._core[1]
     radial = hypot(x, z)
     limit = r * _ROUND_UP
     if hypot(radial, max(0.0, abs(y) - half)) <= limit:
@@ -90,7 +102,13 @@ def intersect_ray(collider, origin, direction, max_distance):
     if isinstance(collider, BoxCollider):
         hit = _box(collider._bounds, origin, direction)
     else:
-        hit = _rounded(collider, origin, direction)
+        hit = _rounded(
+            collider._center,
+            collider._core[1],
+            collider._radius,
+            origin,
+            direction,
+        )
     if hit is None or hit[0] <= max_distance:
         return hit
     if hit[0] <= max_distance * _ROUND_UP:

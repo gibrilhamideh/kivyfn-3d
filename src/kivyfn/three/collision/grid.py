@@ -74,25 +74,32 @@ class SpatialHash:
         self._collect(found, span)
         return found
 
-    def ray(self, origin, direction, distance):
+    def ray(self, origin, direction, distance, extents=None):
         # Cover the segment with short closed boxes. This also includes
         # tangencies at grid corners where several cell faces meet.
         found = self.large.copy()
         if not self.cells:
             return found
         # At least one unit direction component exceeds 1/2 in magnitude.
-        distance = min(distance, 2 * (max(map(abs, origin)) + self.reach))
+        reach = self.reach + (max(extents) if extents else 0)
+        distance = min(distance, 2 * (max(map(abs, origin)) + reach))
         steps = max(1, ceil(distance / (2 * self.size)))
         if steps > _MAX_CELLS:
             return None
         # Normalizing a ray can round its endpoint just outside a cell.
-        pad = 16 * ulp(max(distance, *map(abs, origin)))
+        scale = max(distance, *map(abs, origin))
+        if extents:
+            scale = max(self.size, scale, *extents)
+        pad = 16 * ulp(scale)
         start = origin
         for step in range(1, steps + 1):
             t = distance if step == steps else distance * step / steps
             end = tuple(o + d * t for o, d in zip(origin, direction))
             low = tuple(map(min, start, end))
             high = tuple(map(max, start, end))
+            if extents:
+                low = tuple(a - b for a, b in zip(low, extents))
+                high = tuple(a + b for a, b in zip(high, extents))
             span = _span((low, high), self.size, pad)
             if span is None:
                 return None

@@ -21,3 +21,4 @@ from .collision import (
     RaycastHit,
     SphereCollider,
 )
+from .physics import CharacterController3D
