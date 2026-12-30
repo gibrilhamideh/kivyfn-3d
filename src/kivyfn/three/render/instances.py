@@ -636,6 +636,9 @@ class RenderInstance(EventDispatcher):
             return
 
         self.visible = True
+        draw = self.instanced
+        if draw is not None and draw.source.lod_level is not None:
+            draw.visibility.set_visible(draw.source, True)
         self.rebuild()
 
     def hide(
@@ -645,6 +648,9 @@ class RenderInstance(EventDispatcher):
             return
 
         self.visible = False
+        draw = self.instanced
+        if draw is not None and draw.source.lod_level is not None:
+            draw.visibility.set_visible(draw.source, False)
         self.rebuild()
 
     # =================================== #

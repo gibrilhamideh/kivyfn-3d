@@ -139,7 +139,7 @@ class InstancedDraw:
             self.transforms.users += 1
         else:
             self.visibility = owner._culling.acquire(stage, source)
-            if stage.is_texture_cube:
+            if self.visibility.per_face:
                 self._face_arrays = {}
         self._vao = None
         self._key = None
@@ -153,7 +153,7 @@ class InstancedDraw:
         if self.error is not None:
             return 0, 0, 0, 0
         if self.visibility is not None:
-            return self.visibility.counts()
+            return self.visibility.counts(self.source.lod_level)
         n = len(self.source._data.matrices)
         passes = self.stage.target.frame_count if n else 0
         return n, 0, passes, n * passes
@@ -255,7 +255,7 @@ class InstancedDraw:
         try:
             data = self.source._data
             if self.visibility is not None:
-                data = self.visibility.current()
+                data = self.visibility.current(self.source.lod_level)
                 self.transforms = data.buffer
             count = len(data.matrices)
             if not count:

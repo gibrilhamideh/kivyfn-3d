@@ -8,6 +8,7 @@ import numpy as np
 
 from .frustum import InstanceBounds
 from .instanced import TransformBuffer
+from .lod import LODSelector
 
 if TYPE_CHECKING:
     from kivy.graphics.transformation import Matrix
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from kivyfn.three.assets.geometry import Geometry
     from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
     from kivyfn.three.assets.instances import InstanceCollection
+    from kivyfn.three.assets.lod import LODGroup3D
     from kivyfn.three.render.stage import RenderStage
 
 
@@ -29,8 +31,12 @@ class InstanceCulling:
         data: InstanceCollection,
         geometry: tuple[Geometry, ...],
         cell_size: float | None,
+        enabled: bool = True,
+        lod: LODGroup3D | None = None,
     ) -> None:
         self.data = data
+        self.enabled = enabled
+        self.lod = lod
         self.cell_size = cell_size
         # Rigid model vertices already include their blueprint transforms.
         positions = [g.get_positions() for g in geometry]
@@ -121,8 +127,23 @@ class StageVisibility:
         self.group = group
         self.stage = stage
         self.cube = stage.is_texture_cube
-        faces = stage.target.faces if self.cube else (None,)
-        self.views = {face: ViewRows() for face in faces}
+        # Without culling a cube can reuse one upload across all faces.
+        self.per_face = self.cube and group.enabled
+        faces = stage.target.faces if self.per_face else (None,)
+        lod = group.lod
+        count = lod.level_count if lod is not None else 1
+        self.views = tuple(
+            {face: ViewRows() for face in faces} for _ in range(count)
+        )
+        self._selector = None
+        self._first = 0
+        self._skipped = 0
+        self._visible = (0,) * count
+        if lod is not None:
+            thresholds = tuple(level.screen_height for level in lod.levels)
+            self._selector = LODSelector(thresholds, lod.hysteresis)
+            self._bias = lod.stage_lod_bias.get(stage.name, 1.0)
+        self._hidden: set[InstancedMesh3D] = set()
         self._models: dict[InstancedMesh3D, tuple[float, ...]] = {}
         self._revision = -1
         self._projection = self._view = None
@@ -137,12 +158,21 @@ class StageVisibility:
             self._models[source] = model
             self._revision = -1
 
+    def set_visible(self, source: InstancedMesh3D, visible: bool) -> None:
+        if visible:
+            self._hidden.discard(source)
+        else:
+            self._hidden.add(source)
+        self._revision = -1
+
     def remove(self, source: InstancedMesh3D) -> None:
+        self._hidden.discard(source)
         self._models.pop(source, None)
         self._revision = -1
         if not self._models:
-            for rows in self.views.values():
-                rows.buffer.release()
+            for views in self.views:
+                for rows in views.values():
+                    rows.buffer.release()
             self.group.release(self.stage)
 
     def _sync(self) -> None:
@@ -159,12 +189,17 @@ class StageVisibility:
 
         # Matrix.get() returns columns. Distinct transforms are possible
         # when an application moves an individual part of a rigid model.
-        models = [
-            np.asarray(m).reshape(4, 4).T for m in set(self._models.values())
-        ]
+        active = self._models.keys() - self._hidden
+        matrices = {self._models[source] for source in active}
+        models = [np.asarray(m).reshape(4, 4).T for m in matrices]
         projection_mat = np.asarray(projection.tolist()).T
         bounds = self.group.bounds()
-        for face, rows in self.views.items():
+        selections = {}
+        clips = []
+        for face in self.views[0]:
+            if self.cube and not self.group.enabled:
+                selections[face] = None
+                continue
             if self.cube:
                 # sync_view replaces the projection on every view change.
                 # The target binds a different view_mat inside each face.
@@ -175,32 +210,92 @@ class StageVisibility:
             else:
                 view_mat = np.asarray(view.tolist()).T
             clip = projection_mat @ view_mat
-            # Large camera and group translations can cancel in clip
-            # space after the GPU has already rounded world positions.
-            scale = np.abs(projection_mat) @ np.abs(view_mat)
-            selected = _union(
-                bounds.select(clip @ model, scale @ np.abs(model))
-                for model in models
+            clips = [clip @ model for model in models]
+            selected = None
+            if self.group.enabled and clips:
+                # Large camera and group translations can cancel in clip
+                # space after the GPU has already rounded world positions.
+                scale = np.abs(projection_mat) @ np.abs(view_mat)
+                selected = _union(
+                    bounds.select(matrix, scale @ np.abs(model))
+                    for matrix, model in zip(clips, models)
+                )
+            selections[face] = selected
+
+        if self._selector is None:
+            for face, selected in selections.items():
+                self.views[0][face].sync(data, selected)
+        else:
+            self._sync_levels(
+                active, models if self.cube else clips, selections
             )
-            rows.sync(data, selected)
 
         self._revision = data.revision
         self._projection = projection
         self._view = view
 
-    def current(self) -> ViewRows:
-        self._sync()
-        face = self.stage.target.bound_face if self.cube else None
-        return self.views[face]
+    def _sync_levels(self, active, transforms, selections) -> None:
+        group = self.group
+        data = group.data
+        available = sorted({part.lod_level for part in active})
+        if not available:
+            self._visible = (0,) * len(self.views)
+            self._skipped = 0
+            return
+        chosen = _union(selections.values())
+        self._first = available[0]
+        self._skipped = (
+            0 if chosen is None else len(data.matrices) - len(chosen)
+        )
+        # Pick once per light. Neighbouring faces must agree at seams.
+        eye = self.stage.view.get_camera_position() if self.cube else None
+        levels = self._selector.select(
+            data, chosen, transforms, group.bounds(), self._bias, eye
+        )
 
-    def counts(self) -> tuple[int, int, int, int]:
+        # Tags can restrict a stage to a subset of levels. Use the nearest
+        # available substitute, preferring the finer one in a tie.
+        if len(available) != len(levels):
+            levels = list(levels)
+            for i, indices in enumerate(levels):
+                if i not in available and len(indices):
+                    target = min(available, key=lambda j: abs(i - j))
+                    levels[target] = np.union1d(levels[target], indices)
+                    levels[i] = indices[:0]
+
+        self._visible = tuple(map(len, levels))
+        for face, selected in selections.items():
+            if self.cube and selected is not None:
+                mask = np.zeros(len(data.matrices), dtype=bool)
+                mask[selected] = True
+                streams = (ids[mask[ids]] for ids in levels)
+            else:
+                streams = levels
+            for views, indices in zip(self.views, streams):
+                views[face].sync(data, indices)
+
+    def current(self, level: int | None = None) -> ViewRows:
+        self._sync()
+        face = self.stage.target.bound_face if self.per_face else None
+        return self.views[level or 0][face]
+
+    def counts(self, level: int | None = None) -> tuple[int, int, int, int]:
         """Count unique visible and culled copies, draws and submitted rows."""
         self._sync()
-        total = len(self.group.data.matrices)
-        if not self.cube:
-            n = len(self.views[None].matrices)
-            return n, total - n, int(bool(n)), n
-        indices = _union(rows.indices for rows in self.views.values())
-        visible = total if indices is None else len(indices)
-        sizes = [len(rows.matrices) for rows in self.views.values()]
-        return visible, total - visible, sum(map(bool, sizes)), sum(sizes)
+        views = self.views[level or 0]
+        if level is not None:
+            visible = self._visible[level]
+            skipped = self._skipped if level == self._first else 0
+        else:
+            total = len(self.group.data.matrices)
+            if self.cube:
+                indices = _union(rows.indices for rows in views.values())
+                visible = total if indices is None else len(indices)
+            else:
+                visible = len(views[None].matrices)
+            skipped = total - visible
+        if not self.per_face:
+            calls = self.stage.target.frame_count if visible else 0
+            return visible, skipped, calls, visible * calls
+        sizes = [len(rows.matrices) for rows in views.values()]
+        return visible, skipped, sum(map(bool, sizes)), sum(sizes)

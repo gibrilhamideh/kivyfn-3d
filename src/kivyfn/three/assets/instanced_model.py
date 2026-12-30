@@ -13,6 +13,8 @@ from kivyfn.three.graphics.capabilities import get_graphics_capabilities
 from kivyfn.three.math.vector import Vector3
 
 if TYPE_CHECKING:
+    from kivyfn.three.assets.lod import LODGroup3D
+    from kivyfn.three.assets.model_parts import ModelPart
     from kivyfn.three.parsers.glb.blueprint import GlbBlueprint
     from kivyfn.three.parsers.glb.scene import GlbScene
     from kivyfn.three.parsers.obj.blueprint import ObjBlueprint
@@ -46,8 +48,23 @@ class InstancedModel3D(InstanceGroup, Node3D):
 
         get_graphics_capabilities().require_instancing()
         sources = build_parts(blueprint, scene, new_material=new_material)
-        geometry = tuple(source.geometry for source in sources)
-        self._init_instances(geometry, frustum_culling, cell_size)
+        self._init_model(
+            (sources,), name, tags, frustum_culling, cell_size, **kwargs
+        )
+
+    def _init_model(
+        self,
+        levels: tuple[tuple[ModelPart, ...], ...],
+        name: str,
+        tags: set[str] | None,
+        frustum_culling: bool,
+        cell_size: float | None,
+        *,
+        lod: LODGroup3D | None = None,
+        **kwargs,
+    ) -> None:
+        geometry = tuple(part.geometry for level in levels for part in level)
+        self._init_instances(geometry, frustum_culling, cell_size, lod)
         self._parts: tuple[InstancedMesh3D, ...] = ()
         super().__init__(name=name, **kwargs)
         extra = set(tags or ())
@@ -59,8 +76,10 @@ class InstancedModel3D(InstanceGroup, Node3D):
                 tags=extra.union(source.tags),
                 pickable=self.pickable,
                 _model=self,
+                _lod_level=index if lod is not None else None,
             )
-            for source in sources
+            for index, level in enumerate(levels)
+            for source in level
         )
         for part in self._parts:
             self.add_child(part)
@@ -127,6 +146,9 @@ class InstancedModel3D(InstanceGroup, Node3D):
         """Nearest visible part, returning distance, world point and handle."""
         closest = None
         for part in self._parts:
+            # World queries use the finest mesh independently of any camera.
+            if part.lod_level:
+                continue
             hit = part.raycast_instance(origin, direction)
             if hit is not None and (closest is None or hit[0] < closest[0]):
                 closest = hit

@@ -4,6 +4,9 @@ Use a single handle for each copy of a rigid model. All the model's parts
 move, hide and disappear together. A group can contain different materials,
 such as bark and needles, and a hierarchy of source nodes.
 
+For separate meshes at different viewing sizes, use
+[LODGroup3D](level-of-detail.md) with the same instance handles.
+
 ## Place a forest
 
 Create the model on Kivy's graphics thread after the window opens. This

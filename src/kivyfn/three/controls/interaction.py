@@ -137,6 +137,22 @@ class BasePicker:
     # Pick
     # =================================== #
 
+    def _pick_instance(
+        self, part: InstancedMesh3D, origin: Vector3, direction: Vector3
+    ) -> tuple[float, Vector3, Instance3D] | None:
+        if part.lod_level is None:
+            return part.raycast_instance(origin, direction)
+
+        # A picker sees only the geometry selected for its own pass.
+        stage = self.require_stage()
+        draw = part._draws.get(stage)
+        if draw is None or draw.error is not None or stage.is_texture_cube:
+            return None
+        rows = draw.visibility.current(part.lod_level)
+        return part.collider.raycast_instance(
+            origin, direction, selection=rows
+        )
+
     def pick(
         self,
         touch: MouseMotionEvent,
@@ -170,7 +186,7 @@ class RaycastPicker(BasePicker):
             target = object3d
             if isinstance(object3d, InstancedMesh3D):
                 target = object3d.instance_owner
-                picked = object3d.raycast_instance(origin, direction)
+                picked = self._pick_instance(object3d, origin, direction)
                 if picked is None:
                     continue
                 distance, point, instance = picked
@@ -232,7 +248,7 @@ class RenderIdPicker(BasePicker):
             direction=direction,
         )
         if isinstance(object3d, InstancedMesh3D):
-            hit = object3d.raycast_instance(origin, direction)
+            hit = self._pick_instance(object3d, origin, direction)
             if hit is None:
                 return None
             event.distance, event.point, event.instance = hit

@@ -54,6 +54,8 @@ class RenderStats:
     estimated_draw_calls: int
     triangles: int
     culled_instances: int = 0
+    lod_instances: tuple[int, ...] = ()
+    lod_triangles: tuple[int, ...] = ()
 
 
 class Renderer(EventDispatcher):
@@ -119,6 +121,8 @@ class Renderer(EventDispatcher):
         they share a draw. Count a copy once across cubemap faces, but
         estimate draws and triangles for each face separately. Manually
         hidden copies do not contribute to culled_instances.
+        lod_instances counts whole models once per stage and level.
+        lod_triangles includes every submitted part on every face.
         Custom instructions and Kivy UI are excluded.
         This walks the live bindings only when requested.
         """
@@ -129,6 +133,9 @@ class Renderer(EventDispatcher):
             stages = (registry.require(stage_name),)
 
         passes = visible = draws = triangles = culled = 0
+        lod_instances = []
+        lod_triangles = []
+        seen = set()
         for stage in stages:
             if stage.name in self.hidden:
                 continue
@@ -152,7 +159,19 @@ class Renderer(EventDispatcher):
                     culled += skipped
                     draws += calls
                     elements = indices or geometry.vertex_count
-                    triangles += rows * (elements // 3)
+                    submitted = rows * (elements // 3)
+                    triangles += submitted
+                    level = draw.source.lod_level
+                    if level is not None:
+                        group = draw.source.instance_owner
+                        while len(lod_instances) < group.level_count:
+                            lod_instances.append(0)
+                            lod_triangles.append(0)
+                        key = draw.visibility, level
+                        if shown and key not in seen:
+                            lod_instances[level] += shown
+                            seen.add(key)
+                        lod_triangles[level] += submitted
                     continue
                 visible += sources
                 if not indices:
@@ -163,7 +182,15 @@ class Renderer(EventDispatcher):
                 elif geometry.mode in ("triangle_strip", "triangle_fan"):
                     triangles += count * max(0, indices - 2)
 
-        return RenderStats(passes, visible, draws, triangles, culled)
+        return RenderStats(
+            passes,
+            visible,
+            draws,
+            triangles,
+            culled,
+            tuple(lod_instances),
+            tuple(lod_triangles),
+        )
 
     # =================================== #
     # Contexts

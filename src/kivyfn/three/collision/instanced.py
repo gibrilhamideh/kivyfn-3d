@@ -13,15 +13,15 @@ from kivyfn.three.math.vector import Vector3
 if TYPE_CHECKING:
     from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
     from kivyfn.three.assets.instances import Instance3D
+    from kivyfn.three.render.culling import ViewRows
 
 
 class InstanceCollider(Collider):
     object3d: InstancedMesh3D
 
-    def _boxes(self):
+    def _boxes(self, rows):
         """Transform the source box into each instance's group-local box."""
         bounds = self.geometry.bounds
-        rows = self.object3d._data.matrices
         lower = np.asarray(tuple(bounds.min), dtype=float)
         upper = np.asarray(tuple(bounds.max), dtype=float)
         linear = rows[:, :, :3]
@@ -32,15 +32,15 @@ class InstanceCollider(Collider):
     def local_bounds(self) -> GeometryBounds | None:
         if not self.object3d._data.matrices.size:
             return None
-        lower, upper = self._boxes()
+        lower, upper = self._boxes(self.object3d._data.matrices)
         corners = np.stack((lower.min(axis=0), upper.max(axis=0)))
         return GeometryBounds.from_positions(corners.astype(np.float32))
 
-    def _candidates(self, origin, direction):
+    def _candidates(self, origin, direction, rows):
         """Yield ray entry parameters and row indices, nearest box first."""
-        if not self.object3d._data.matrices.size:
+        if not rows.size:
             return
-        lower, upper = self._boxes()
+        lower, upper = self._boxes(rows)
         near = np.zeros(len(lower))
         far = np.full(len(lower), np.inf)
         for axis, (o, d) in enumerate(zip(origin, direction)):
@@ -57,8 +57,9 @@ class InstanceCollider(Collider):
             yield near[index], index
 
     def intersects_bounds(self, ray_origin, ray_direction) -> bool:
-        rows = self._candidates(ray_origin, ray_direction)
-        return next(rows, None) is not None
+        rows = self.object3d._data.matrices
+        hits = self._candidates(ray_origin, ray_direction, rows)
+        return next(hits, None) is not None
 
     def iter_triangles(self):
         if self.geometry.index_count:
@@ -67,14 +68,16 @@ class InstanceCollider(Collider):
             for triangle in self.geometry.get_positions().reshape(-1, 3, 3):
                 yield tuple(Vector3(*p) for p in triangle)
 
-    def _nearest(self, origin, direction):
+    def _nearest(self, origin, direction, selection=None):
         data = self.object3d._data
+        rows = data.matrices if selection is None else selection.matrices
+        indices = None if selection is None else selection.indices
         best = np.inf
         handle = None
-        for entry, index in self._candidates(origin, direction):
+        for entry, index in self._candidates(origin, direction, rows):
             if entry > best:
                 break
-            row = data.matrices[index]
+            row = rows[index]
             inverse = np.linalg.inv(row[:, :3].astype(float))
             local = inverse @ (origin - row[:, 3])
             axis = inverse @ direction
@@ -82,7 +85,8 @@ class InstanceCollider(Collider):
             distance, _ = super().intersects_geometry(local, axis / length)
             if distance is not None and distance / length < best:
                 best = float(distance / length)
-                handle = data.visible_instances[index]
+                source = index if indices is None else indices[index]
+                handle = data.visible_instances[source]
         if handle is not None:
             return best, handle
         return None
@@ -100,7 +104,11 @@ class InstanceCollider(Collider):
         return None, None
 
     def raycast_instance(
-        self, origin: Vector3, direction: Vector3
+        self,
+        origin: Vector3,
+        direction: Vector3,
+        *,
+        selection: ViewRows | None = None,
     ) -> tuple[float, Vector3, Instance3D] | None:
         if (
             not self.object3d.visible_in_tree
@@ -117,7 +125,7 @@ class InstanceCollider(Collider):
             return None
         local = inverse @ (np.asarray(tuple(origin)) - matrix[:3, 3])
         # Preserve the world distance parameter even under inherited shear.
-        hit = self._nearest(local, inverse @ tuple(unit))
+        hit = self._nearest(local, inverse @ tuple(unit), selection)
         if hit is None:
             return None
         distance, handle = hit

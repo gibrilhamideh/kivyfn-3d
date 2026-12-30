@@ -8,6 +8,7 @@ from .assets.object3d import Object3D
 from .assets.instances import Instance3D
 from .assets.instanced_mesh import InstancedMesh3D
 from .assets.instanced_model import InstancedModel3D
+from .assets.lod import LOD, LODGroup3D
 from .graphics.capabilities import (
     GraphicsCapabilities,
     GraphicsCapabilityError,

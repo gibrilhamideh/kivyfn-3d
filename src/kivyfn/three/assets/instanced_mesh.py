@@ -20,6 +20,7 @@ from kivyfn.three.math.vector import Vector3
 
 if TYPE_CHECKING:
     from kivyfn.three.assets.instanced_model import InstancedModel3D
+    from kivyfn.three.assets.lod import LODGroup3D
     from kivyfn.three.render.culling import InstanceCulling
     from kivyfn.three.render.instanced import InstancedDraw, TransformBuffer
     from kivyfn.three.render.stage import RenderStage
@@ -81,6 +82,7 @@ class InstanceGroup:
         geometry: tuple[Geometry, ...],
         frustum_culling: bool,
         cell_size: float | None,
+        lod: LODGroup3D | None = None,
     ) -> None:
         if not isinstance(frustum_culling, bool):
             raise TypeError("frustum_culling must be a bool.")
@@ -94,15 +96,17 @@ class InstanceGroup:
             cell_size = float(cell_size)
 
         self._data = InstanceCollection(self._mark_instances_dirty)
-        if frustum_culling:
+        if frustum_culling or lod is not None:
             from kivyfn.three.render.culling import InstanceCulling
 
-            self._culling = InstanceCulling(self._data, geometry, cell_size)
+            self._culling = InstanceCulling(
+                self._data, geometry, cell_size, frustum_culling, lod
+            )
 
     @property
     def frustum_culling(self) -> bool:
         """Whether each view filters the group's visible copies."""
-        return self._culling is not None
+        return self._culling is not None and self._culling.enabled
 
     @property
     def cell_size(self) -> float | None:
@@ -169,10 +173,12 @@ class InstancedMesh3D(InstanceGroup, Object3D):
         frustum_culling: bool = False,
         cell_size: float | None = None,
         _model: InstancedModel3D | None = None,
+        _lod_level: int | None = None,
         **kwargs,
     ) -> None:
         # The owning model already checked the context and its primitives.
         self._model = _model
+        self._lod_level = _lod_level
         if _model is None:
             validate_geometry(geometry)
             get_graphics_capabilities().require_instancing()
@@ -185,6 +191,11 @@ class InstancedMesh3D(InstanceGroup, Object3D):
             geometry=geometry, material=material, name=name, **kwargs
         )
         self.collider = InstanceCollider(self)
+
+    @property
+    def lod_level(self) -> int | None:
+        """Zero-based detail level, or None outside an LOD group."""
+        return self._lod_level
 
     @property
     def instance_owner(self) -> InstancedMesh3D | InstancedModel3D:

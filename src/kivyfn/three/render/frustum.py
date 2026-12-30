@@ -80,6 +80,53 @@ class InstanceBounds:
         if cell_size is not None:
             self._cells = _build_cells(centers, radii, magnitudes, cell_size)
 
+    def projected_sizes(self, transforms, indices, eye=None):
+        """Viewport fractions using the same half-axes as frustum tests.
+
+        Use clip matrices for a planar view, or model matrices and the
+        light position for a whole cubemap. Keep the largest projected size
+        when parts of the same model have different transforms.
+        """
+        count = self._count if indices is None else len(indices)
+        if not count or not self._valid:
+            return np.full(count, np.inf)
+        centers, axes = self._centers, self._axes
+        if indices is not None:
+            centers = centers.take(indices, axis=-1)
+            axes = axes.take(indices, axis=-1)
+
+        result = np.zeros(count)
+        for transform in transforms:
+            matrix = np.asarray(transform, dtype=float)
+            if not np.isfinite(matrix).all():
+                return np.full(count, np.inf)
+            # Only clip y and w affect height. A cube uses world xyz.
+            basis = matrix[1::2] if eye is None else matrix[:3]
+            linear = basis[:, :3]
+            middle = linear @ centers + basis[:, 3, None]
+            if axes.ndim == 2:
+                radii = np.abs(linear) @ axes
+            else:
+                radii = np.abs(linear @ axes).sum(axis=0)
+
+            # A box crossing the eye plane gets full detail.
+            size = np.full(count, np.inf)
+            if eye is None:
+                height, reach = radii
+                depth = middle[1]
+                np.divide(height, depth, out=size, where=depth > reach)
+                size[depth < -reach] = 0.0
+            else:
+                offset = np.abs(middle - np.asarray(eye)[:, None])
+                outside = (offset > radii).any(axis=0)
+                depth = offset.max(axis=0)
+                np.divide(radii.max(axis=0), depth, out=size, where=outside)
+            np.maximum(result, size, out=result)
+        if self._invalid is not None:
+            invalid = self._invalid
+            result[invalid if indices is None else invalid[indices]] = np.inf
+        return result
+
     def _intersects(self, planes, error, indices=None):
         centers = self._centers
         magnitudes = self._magnitudes
