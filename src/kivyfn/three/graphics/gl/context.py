@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kivy.graphics import InstructionGroup, Callback
+from kivy.graphics.context import get_context
 from kivy.graphics.context_instructions import ChangeState
 from kivy.graphics.transformation import Matrix
 from kivy.graphics.opengl import (
@@ -73,6 +74,38 @@ class BindUniform(ChangeState):
         self.flag_data_update()
 
 
+class UniformLocations:
+    """Cache raw GL locations for one stage, including inactive uniforms."""
+
+    def __init__(self, shader) -> None:
+        self._shader = shader
+        self._key = None
+        self._locations: dict[str, int] = {}
+        self._context = get_context()
+        self._context.add_reload_observer(self.clear, before=True)
+
+    def clear(self, *_: Any) -> None:
+        self._key = None
+        self._locations.clear()
+
+    def close(self) -> None:
+        self._context.remove_reload_observer(self.clear, before=True)
+        self.clear()
+
+    def get(self, program: int, name: str) -> int:
+        # Direct edits to the Kivy shader can relink the same program ID.
+        key = program, self._shader.vs, self._shader.fs
+        if self._key != key:
+            self._locations.clear()
+            self._key = key
+
+        location = self._locations.get(name)
+        if location is None:
+            location = glGetUniformLocation(program, name.encode("utf-8"))
+            self._locations[name] = location
+        return location
+
+
 class BindMatrix4ArrayCallback(Callback):
     def __init__(
         self,
@@ -80,8 +113,10 @@ class BindMatrix4ArrayCallback(Callback):
         uniform: str,
         data: bytes,
         count: int,
+        locations: UniformLocations | None = None,
         **kwargs: Any,
     ) -> None:
+        self.locations = locations
         self.uniform = uniform
         self.data = data
         self.count = count
@@ -115,10 +150,10 @@ class BindMatrix4ArrayCallback(Callback):
         if program == 0:
             return
 
-        location = glGetUniformLocation(
-            program,
-            self.uniform.encode("utf-8"),
-        )
+        if self.locations is None:
+            location = glGetUniformLocation(program, self.uniform.encode())
+        else:
+            location = self.locations.get(program, self.uniform)
 
         if location < 0:
             return
@@ -138,31 +173,37 @@ class BindMatrix4Array(InstructionGroup):
         uniform: str,
         data: bytes,
         count: int,
+        locations: UniformLocations | None = None,
     ) -> None:
         super().__init__()
-
         self.uniform = uniform
+        self._locations = locations
+        self._callback: BindMatrix4ArrayCallback | None = None
+        if count or data:
+            self.sync(data=data, count=count)
 
-        self.bind_callback = BindMatrix4ArrayCallback(
-            uniform=uniform,
-            data=data,
-            count=count,
-        )
+    @property
+    def bind_callback(self) -> BindMatrix4ArrayCallback:
+        if self._callback is None:
+            self._callback = BindMatrix4ArrayCallback(
+                uniform=self.uniform,
+                data=b"",
+                count=0,
+                locations=self._locations,
+            )
+        return self._callback
 
-        self.add(
-            self.bind_callback,
-        )
-
-    def sync(
-        self,
-        *,
-        data: bytes,
-        count: int,
-    ) -> None:
-        self.bind_callback.sync(
-            data=data,
-            count=count,
-        )
+    def sync(self, *, data: bytes, count: int) -> None:
+        if self._callback is None and not count and not data:
+            return
+        callback = self.bind_callback
+        active = callback.count > 0
+        callback.sync(data=data, count=count)
+        if active != (count > 0):
+            if active:
+                self.remove(callback)
+            else:
+                self.add(callback)
 
 
 # =================================== #
@@ -226,47 +267,32 @@ class BindSkin(InstructionGroup):
         *,
         data: bytes = b"",
         count: int = 0,
+        locations: UniformLocations | None = None,
+        flag: BindUniform | None = None,
     ) -> None:
         super().__init__()
 
-        self.use_skinning = BindUniform(
-            "use_skinning",
-            self._encode_bool(count > 0),
-        )
-
+        # A render instance already has this flag in its geometry group.
+        # Standalone bindings own the flag themselves.
+        if flag is None:
+            flag = BindUniform("use_skinning", int(count > 0))
+            self.add(flag)
+        elif flag.changes["use_skinning"] != int(count > 0):
+            flag.sync(int(count > 0))
+        self.use_skinning = flag
         self.joint_matrices = BindMatrix4Array(
             uniform="joint_matrices",
             data=data,
             count=count,
+            locations=locations,
         )
+        self.add(self.joint_matrices)
 
-        self.add(
-            self.use_skinning,
-        )
-        self.add(
-            self.joint_matrices,
-        )
-
-    @staticmethod
-    def _encode_bool(
-        value: bool,
-    ) -> int:
-        return 1 if value else 0
-
-    def sync(
-        self,
-        *,
-        data: bytes,
-        count: int,
-    ) -> None:
-        self.use_skinning.sync(
-            self._encode_bool(count > 0),
-        )
-
-        self.joint_matrices.sync(
-            data=data,
-            count=count,
-        )
+    def sync(self, *, data: bytes, count: int) -> None:
+        enabled = int(count > 0)
+        if self.use_skinning.changes["use_skinning"] != enabled:
+            self.use_skinning.sync(enabled)
+        self.joint_matrices.sync(data=data, count=count)
 
 
 # =================================== #

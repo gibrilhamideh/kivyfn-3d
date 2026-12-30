@@ -40,15 +40,10 @@ class ScreenTarget(BaseTargetContext):
 
     def begin(self, *_: Any) -> None:
         self.viewport.apply()
-
-        if self.depth_test:
-            self.enable_depthtest()
+        self._apply_depth_test()
 
     def end(self, *_: Any) -> None:
-
-        if self.depth_test:
-            self.disable_depthtest()
-
+        self._restore_depth_test()
         self.viewport.restore()
 
 

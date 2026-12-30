@@ -4,13 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-from kivy.core.window import Window
-from kivy.graphics.opengl import glViewport
-from kivy.graphics import (
-    Callback,
-    InstructionGroup
-)
-
+from kivy.graphics import InstructionGroup
 from kivy.input.providers.mouse import MouseMotionEvent
 from kivy.properties import NumericProperty
 from kivy.uix.widget import Widget
@@ -39,7 +33,6 @@ class SceneBase(FnWidget, Widget):
 
         with self.canvas:
             self.render_group = InstructionGroup()
-            Callback(self._restore_viewport)
 
         self.bind(
             x=self._sync_scene_viewport,
@@ -71,16 +64,6 @@ class SceneBase(FnWidget, Widget):
             width,
             height,
         )
-
-
-    def _restore_viewport(self, *_) -> None:
-        glViewport(
-            0,
-            0,
-            Window.width,
-            Window.height,
-        )
-
 
 
 class SceneControllerBase(SceneBase):

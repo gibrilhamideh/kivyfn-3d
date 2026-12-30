@@ -26,6 +26,7 @@ from kivyfn.three.graphics.gl import (
     TextureCube,
 )
 
+from kivyfn.three.graphics.gl.context import UniformLocations
 from kivyfn.three.graphics.gl.targets import (
     ScreenTarget,
     Texture2DTarget,
@@ -90,6 +91,7 @@ class RenderStage(EventDispatcher):
             use_render_id=use_render_id,
         )
 
+        self._uniform_locations = UniformLocations(self.program)
         self._size = self.target.size
         self._size_ref: weakref.ReferenceType[RenderStage] | None = None
         self._bind_events()
@@ -179,6 +181,7 @@ class RenderStage(EventDispatcher):
     # Shader
     # =================================== #
     def sync_shader(self) -> None:
+        self._uniform_locations.clear()
         self.program.vs = self.shader.vertex_source
         self.program.fs = self.shader.fragment_source
 
@@ -239,6 +242,7 @@ class RenderStage(EventDispatcher):
         self.target.ask_update()
 
     def delete(self) -> None:
+        self._uniform_locations.close()
         self._unbind_events()
         self.unlink_size()
         self.view.unbind(on_dirty=self.target.sync_view)

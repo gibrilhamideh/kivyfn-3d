@@ -109,8 +109,7 @@ class Texture2DTarget(BaseTargetContext):
         else:
             self.viewport.apply()
 
-        if self.depth_test:
-            self.enable_depthtest()
+        self._apply_depth_test()
 
         self._bound = True
         self.clear_framebuffer()
@@ -122,9 +121,7 @@ class Texture2DTarget(BaseTargetContext):
         if not self._bound:
             raise RuntimeError("Fbo2D is not bound.")
 
-        if self.depth_test:
-            self.disable_depthtest()
-
+        self._restore_depth_test()
         self.viewport.restore()
 
         GL.bind_framebuffer(self._previous_framebuffer)

@@ -41,6 +41,16 @@ class RenderCommand:
     removed: tuple[SceneObject, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class RenderStats:
+    """Estimated scene workload for one draw of the current stage layout."""
+
+    passes: int
+    visible_instances: int
+    estimated_draw_calls: int
+    triangles: int
+
+
 class Renderer(EventDispatcher):
 
     def __init__(
@@ -94,6 +104,43 @@ class Renderer(EventDispatcher):
             f"objects={len(self.objects)}, "
             ")"
         )
+
+    def get_stats(self, stage_name: str | None = None) -> RenderStats:
+        """Inspect the last flushed state without scheduling or drawing.
+
+        An instance is an object in one visible stage. Each cubemap face
+        repeats its draws. Counts exclude custom instructions and Kivy UI.
+        This walks the live bindings only when requested.
+        """
+        registry = self.stages.registry
+        if stage_name is None:
+            stages = registry.stages.values()
+        else:
+            stages = (registry.require(stage_name),)
+
+        passes = visible = draws = triangles = 0
+        for stage in stages:
+            if stage.name in self.hidden:
+                continue
+            count = stage.target.frame_count
+            passes += count
+            bindings = self.instances.instances_of(stage_name=stage.name)
+            attached = set(stage.target.render_group.children)
+            for instance in bindings.values():
+                if not instance.visible or instance.group not in attached:
+                    continue
+                visible += 1
+                geometry = instance.geometry
+                indices = geometry.index_count
+                if not indices:
+                    continue
+                draws += count
+                if geometry.mode == "triangles":
+                    triangles += count * (indices // 3)
+                elif geometry.mode in ("triangle_strip", "triangle_fan"):
+                    triangles += count * max(0, indices - 2)
+
+        return RenderStats(passes, visible, draws, triangles)
 
     # =================================== #
     # Contexts
@@ -538,7 +585,6 @@ class Renderer(EventDispatcher):
 
             if not pending_transform:
                 self.instances.sync_transform(object3d)
-            self.instances.sync_material(object3d)
             self.instances.sync_morph(object3d)
             if not pending_visibility:
                 self.instances.sync_visibility(object3d)
@@ -619,7 +665,6 @@ class Renderer(EventDispatcher):
 
         if id(obj) not in self._transform_queue:
             self.instances.sync_transform(obj)
-        self.instances.sync_material(obj)
         self.instances.sync_morph(obj)
         if id(obj) not in self._visibility_queue:
             self.instances.sync_visibility(obj)
@@ -670,7 +715,6 @@ class Renderer(EventDispatcher):
                     self.add_membership(object3d, stage_name)
 
                 self.instances.sync_transform(object3d)
-                self.instances.sync_material(object3d)
                 self.instances.sync_morph(object3d)
                 self.instances.sync_visibility(object3d)
 

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from kivy.graphics import Callback, Instruction, InstructionGroup
 from kivy.graphics import RenderContext as KivyRenderContext
+from kivy.graphics.opengl import glIsEnabled
 
 from kivyfn.three.views.view import View
 from kivyfn.three.views.viewport import Viewport
@@ -32,6 +33,7 @@ class RenderFrame:
 
 class BaseTargetContext(KivyRenderContext):
 
+    depth_test: bool
     texture_group: InstructionGroup
     render_group: InstructionGroup
 
@@ -45,6 +47,7 @@ class BaseTargetContext(KivyRenderContext):
 
         self.view = view
         self.viewport = viewport
+        self._previous_depth_test: bool | None = None
 
         self.texture_group = InstructionGroup()
         self.render_group = InstructionGroup()
@@ -75,7 +78,9 @@ class BaseTargetContext(KivyRenderContext):
         if isinstance(frames, RenderFrame):
             frames = (frames,)
 
+        self.frame_count = 0
         for frame in frames:
+            self.frame_count += 1
             super().add(Callback(frame.begin))
 
             if frame.apply is not None:
@@ -93,6 +98,23 @@ class BaseTargetContext(KivyRenderContext):
     # =================================== #
     # Depth Test
     # =================================== #
+    def _apply_depth_test(self) -> None:
+        self._previous_depth_test = bool(glIsEnabled(GL.DEPTH_TEST))
+        if self.depth_test != self._previous_depth_test:
+            self._set_depth_test(self.depth_test)
+
+    def _restore_depth_test(self) -> None:
+        # Custom draw instructions may have changed the incoming state.
+        if self._previous_depth_test is not None:
+            self._set_depth_test(self._previous_depth_test)
+            self._previous_depth_test = None
+
+    def _set_depth_test(self, enabled: bool) -> None:
+        if enabled:
+            self.enable_depthtest()
+        else:
+            self.disable_depthtest()
+
     def enable_depthtest(
         self,
         *_: Any,

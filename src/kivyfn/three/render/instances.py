@@ -61,6 +61,7 @@ class RenderInstanceManager:
         self._objects: dict[int, Object3D] = {}
         self._bound_objects: set[int] = set()
         self._normal_cache: dict[int, tuple[bytes, Matrix]] = {}
+        self._last_normal: tuple[bytes, Matrix] | None = None
 
     # =================================== #
     # Lookup
@@ -224,7 +225,8 @@ class RenderInstanceManager:
                 )
 
         if not stage_map:
-            self._normal_cache.pop(object_id, None)
+            if self._normal_cache.pop(object_id, None) is self._last_normal:
+                self._last_normal = None
             self._instances_by_object.pop(
                 object_id,
                 None,
@@ -253,10 +255,14 @@ class RenderInstanceManager:
         linear = world.values[:3, :3].tobytes()
         cached = self._normal_cache.get(object_id)
         if cached is None or cached[0] != linear:
-            normal = world.to_normal().to_uniform()
-            self._normal_cache[object_id] = (linear, normal)
-        else:
-            normal = cached[1]
+            # Treat converted values as snapshots. Reusing the same Kivy
+            # Matrix lets consecutive objects skip identical normal uploads.
+            cached = self._last_normal
+            if cached is None or cached[0] != linear:
+                cached = linear, world.to_normal().to_uniform()
+                self._last_normal = cached
+            self._normal_cache[object_id] = cached
+        normal = cached[1]
 
         model = world.to_uniform()
         for instance in instances.values():
@@ -357,16 +363,17 @@ class RenderInstance(EventDispatcher):
 
         self.bind_geometry = BindGeometry(
             use_tangents=geometry.has_tangents,
-            use_skinning=geometry.has_skin,
+            # Skinning becomes active when the joint palette is available.
+            use_skinning=False,
             use_colors=geometry.has_colors,
         )
 
         self.bind_morph = BindMorph()
-        self.bind_skin = BindSkin()
-
-        self.bind_material = BindMaterial(
-            material=material,
+        self.bind_skin = BindSkin(
+            locations=stage._uniform_locations,
+            flag=self.bind_geometry.use_skinning,
         )
+        self._bind_material: BindMaterial | None = None
 
         self.bind_object_id: BindObjectId | None = None
 
@@ -394,11 +401,16 @@ class RenderInstance(EventDispatcher):
 
         self.instructions = []
 
-        self.sync_textures(
-            rebuild=False,
-        )
-        self.sync_uniforms()
+        if stage.use_textures:
+            self._sync_texture_binders()
         self.rebuild()
+
+    @property
+    def bind_material(self) -> BindMaterial:
+        # Depth, ID and custom passes can omit the whole material group.
+        if self._bind_material is None:
+            self._bind_material = BindMaterial(material=self.material)
+        return self._bind_material
 
     # =================================== #
     # Build
@@ -505,7 +517,11 @@ class RenderInstance(EventDispatcher):
         rebuild: bool = True,
     ) -> None:
         _ = rebuild
+        self._sync_texture_binders()
+        if self.stage.use_material:
+            self.bind_material.sync(material=self.material)
 
+    def _sync_texture_binders(self) -> None:
         if not self.stage.use_textures:
             self.clear_texture_binders(
                 rebuild=False,
@@ -556,11 +572,6 @@ class RenderInstance(EventDispatcher):
                     slot=slot,
                 )
 
-        if self.stage.use_material:
-            self.bind_material.sync(
-                material=self.material,
-            )
-
     def clear_texture_binders(
         self,
         *,
@@ -580,12 +591,10 @@ class RenderInstance(EventDispatcher):
     ) -> None:
         self.material = material
 
-        self.bind_material.set_material(
-            material,
-        )
-
-        self.sync_uniforms()
-        self.sync_textures()
+        if self._bind_material is not None:
+            self._bind_material.set_material(material)
+        if self.stage.use_textures:
+            self._sync_texture_binders()
 
     # =================================== #
     # Visibility

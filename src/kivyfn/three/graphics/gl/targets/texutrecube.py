@@ -242,9 +242,7 @@ class TextureCubeTarget(BaseTargetContext):
         else:
             self.viewport.apply()
 
-
-        if self.depth_test:
-            self.enable_depthtest()
+        self._apply_depth_test()
 
         self._bound_face = face_name
         self.clear_framebuffer()
@@ -260,9 +258,7 @@ class TextureCubeTarget(BaseTargetContext):
                 f"currently bound face is {self._bound_face!r}."
             )
 
-        if self.depth_test:
-            self.disable_depthtest()
-
+        self._restore_depth_test()
         self.viewport.restore()
 
         GL.bind_framebuffer(self._previous_framebuffer)

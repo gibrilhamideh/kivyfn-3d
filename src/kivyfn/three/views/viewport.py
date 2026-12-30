@@ -182,21 +182,7 @@ class Viewport(ViewportBase):
                 f"viewport size is invalid: {self.width}x{self.height}."
             )
 
-        previous = glGetIntegerv(GL_VIEWPORT)
-
-        self._previous_size = (
-            int(previous[0]),
-            int(previous[1]),
-            int(previous[2]),
-            int(previous[3]),
-        )
-
-        glViewport(
-            int(self.x),
-            int(self.y),
-            int(self.width),
-            int(self.height),
-        )
+        self._apply_viewport(self.x, self.y, self.width, self.height)
 
     def override(
         self,
@@ -212,21 +198,15 @@ class Viewport(ViewportBase):
                 f"viewport size is invalid: {width}x{height}."
             )
 
-        previous = glGetIntegerv(GL_VIEWPORT)
+        self._apply_viewport(x, y, width, height)
 
-        self._previous_size = (
-            int(previous[0]),
-            int(previous[1]),
-            int(previous[2]),
-            int(previous[3]),
-        )
-
-        glViewport(
-            int(x),
-            int(y),
-            int(width),
-            int(height),
-        )
+    def _apply_viewport(
+        self, x: float, y: float, width: float, height: float
+    ) -> None:
+        self._previous_size = tuple(glGetIntegerv(GL_VIEWPORT))
+        rect = int(x), int(y), int(width), int(height)
+        if rect != self._previous_size:
+            glViewport(*rect)
 
     def restore(
         self,
@@ -235,15 +215,7 @@ class Viewport(ViewportBase):
         if self._previous_size is None:
             return
 
-        x, y, width, height = self._previous_size
-
-        glViewport(
-            x,
-            y,
-            width,
-            height,
-        )
-
+        glViewport(*self._previous_size)
         self._previous_size = None
 
 
