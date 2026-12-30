@@ -392,18 +392,31 @@ class RenderInstance(EventDispatcher):
                 uniform=target.attach_as,
             )
 
-        self.mesh = Mesh(
-            vertices=geometry.vertices,
-            indices=geometry.indices,
-            fmt=geometry.fmt,
-            mode=geometry.mode,
-        )
+        self.mesh = self._make_mesh(geometry)
 
         self.instructions = []
 
         if stage.use_textures:
             self._sync_texture_binders()
         self.rebuild()
+
+    @staticmethod
+    def _make_mesh(geometry: Geometry) -> Mesh:
+        return Mesh(
+            vertices=geometry.vertices,
+            indices=geometry.indices,
+            fmt=geometry.fmt,
+            mode=geometry.mode,
+        )
+
+    def refresh_geometry(self, geometry: Geometry) -> None:
+        """Refresh a source mesh after an explicit static batch rebuild."""
+        self.geometry = geometry
+        self.mesh = self._make_mesh(geometry)
+        self.bind_geometry.use_tangents.sync(int(geometry.has_tangents))
+        self.bind_geometry.use_colors.sync(int(geometry.has_colors))
+        self.rebuild()
+        self.stage.ask_update()
 
     @property
     def bind_material(self) -> BindMaterial:

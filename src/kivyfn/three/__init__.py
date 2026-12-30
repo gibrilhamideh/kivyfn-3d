@@ -1,5 +1,6 @@
 from .scene.scene import Scene
 from .graph.node import Node3D
+from .graph.static_batch import StaticBatch3D
 from .views.camera import Camera
 from .render.shader import Shader
 from .assets.material import Material

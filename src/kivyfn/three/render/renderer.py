@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import chain
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
@@ -18,7 +19,9 @@ from kivyfn.three.lights.manager import LightManager
 from kivyfn.three.assets.object3d import Object3D
 from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
 from kivyfn.three.skinning.skinned_model import SkinnedModel3D
+from kivyfn.three.graph.static_batch import StaticBatch3D
 from kivyfn.three.render.instances import RenderInstanceManager
+from kivyfn.three.render.static_batch import StaticBatchManager
 from kivyfn.three.render.stages import RenderStageManager
 from kivyfn.three.render.registry import (
     RenderMembershipRegistry,
@@ -72,6 +75,7 @@ class Renderer(EventDispatcher):
         self.objects = RenderObjectRegistry()
         self.memberships = RenderMembershipRegistry()
         self.instances = RenderInstanceManager()
+        self._batches = StaticBatchManager(self.instances)
 
         self.lights = LightManager(
             renderer=self,
@@ -108,8 +112,9 @@ class Renderer(EventDispatcher):
     def get_stats(self, stage_name: str | None = None) -> RenderStats:
         """Inspect the last flushed state without scheduling or drawing.
 
-        An instance is an object in one visible stage. Each cubemap face
-        repeats its draws. Counts exclude custom instructions and Kivy UI.
+        Count source objects per visible stage, even when they share a
+        static draw. Cubemap faces repeat draws and triangles. Custom
+        instructions and Kivy UI are excluded.
         This walks the live bindings only when requested.
         """
         registry = self.stages.registry
@@ -126,10 +131,14 @@ class Renderer(EventDispatcher):
             passes += count
             bindings = self.instances.instances_of(stage_name=stage.name)
             attached = set(stage.target.render_group.children)
-            for instance in bindings.values():
-                if not instance.visible or instance.group not in attached:
-                    continue
-                visible += 1
+            ordinary = (
+                (instance, 1)
+                for instance in bindings.values()
+                if instance.visible and instance.group in attached
+            )
+            batched = self._batches.draws(stage, attached)
+            for instance, sources in chain(ordinary, batched):
+                visible += sources
                 geometry = instance.geometry
                 indices = geometry.index_count
                 if not indices:
@@ -317,13 +326,13 @@ class Renderer(EventDispatcher):
         self,
         object3d: Object3D,
     ) -> None:
-        return
-        
-        # TODO: implemntation
-        # self._morph_queue.add(
-        #     id(object3d),
-        # )
-        # self._wake()
+        if isinstance(object3d.parent, StaticBatch3D):
+            self._morph_queue.add(id(object3d))
+            self._wake()
+
+    def queue_static_batch(self, batch: StaticBatch3D) -> None:
+        self._batches.pending.add(batch)
+        self._wake()
 
     def queue_material(
         self,
@@ -353,8 +362,13 @@ class Renderer(EventDispatcher):
         self.flush_transform()
         self.flush_skinned_models()
         self.flush_skinned_meshes()
+        if self._morph_queue:
+            self.flush_morph()
+        if self._batches.pending:
+            self._batches.refresh(self.scene.registry)
         self.flush_material()
         self.flush_visibility()
+        self._batches.flush()
 
 
     def flush_lifecycle(
@@ -408,6 +422,7 @@ class Renderer(EventDispatcher):
         overlays = self.scene.overlays
         dirty_objects: list[Object3D] = []
         dirty_lights: list[LightSource] = []
+        batches = self._batches if self._batches.slots else None
 
         # Each node occurs once. Finish all world matrices before updating
         # any bindings that can read other nodes or trigger callbacks.
@@ -421,6 +436,10 @@ class Renderer(EventDispatcher):
             obj = get_object(node_id)
             if obj is not None:
                 dirty_objects.append(obj)
+                if batches and node_id in dirty_ids:
+                    batches.changed(obj)
+            elif batches and isinstance(node, StaticBatch3D):
+                batches.moved(node)
             elif node.is_skinned_model:
                 model = cast(SkinnedModel3D, node)
                 model.mark_bones_dirty(queue=False)
@@ -492,6 +511,14 @@ class Renderer(EventDispatcher):
                 mesh,
             )
 
+    def flush_morph(self) -> None:
+        dirty, self._morph_queue = self._morph_queue, set()
+        for object_id in dirty:
+            obj = self.objects.get(object_id)
+            if obj is not None:
+                self.instances.sync_morph(obj)
+                self._batches.changed(obj)
+
     def flush_material(
         self,
     ) -> None:
@@ -512,6 +539,7 @@ class Renderer(EventDispatcher):
                 continue
 
             instances.sync_material(object3d)
+            self._batches.material_changed(object3d)
 
     def flush_visibility(
         self,
@@ -531,6 +559,7 @@ class Renderer(EventDispatcher):
             obj = self.objects.get(id(node))
             if obj is not None:
                 self.instances.sync_visibility(obj)
+                self._batches.changed(obj)
             elif node.is_light:
                 self.lights.on_visibility_dirty(cast(LightSource, node))
 
@@ -678,7 +707,8 @@ class Renderer(EventDispatcher):
         if stage is None:
             return
 
-        self.instances.create(object3d, stage)
+        if not self._batches.add(object3d, stage):
+            self.instances.create(object3d, stage)
         self.memberships.register(object3d, stage_name)
 
     def remove_membership(
@@ -687,7 +717,7 @@ class Renderer(EventDispatcher):
         stage_name: str,
     ) -> None:
         stage = self.stages.registry.get(stage_name)
-        if stage is not None:
+        if stage is not None and not self._batches.remove(object3d, stage):
             self.instances.remove(object3d, stage)
 
         self.memberships.unregister(object3d, stage_name)
@@ -718,6 +748,8 @@ class Renderer(EventDispatcher):
                 self.instances.sync_morph(object3d)
                 self.instances.sync_visibility(object3d)
 
+        self._batches.flush()
+
     def remove_stage_memberships(
         self,
         stage: RenderStage,
@@ -729,8 +761,7 @@ class Renderer(EventDispatcher):
             if object3d is None:
                 continue
 
-            self.instances.remove(object3d, stage)
-            self.memberships.unregister(object3d, stage.name)
+            self.remove_membership(object3d, stage.name)
 
 
     # =================================== #
