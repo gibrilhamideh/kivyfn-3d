@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from kivy.graphics import opengl as gl
+from kivy.logger import Logger
 
+from kivyfn.three.graphics.capabilities import GraphicsCapabilityError
+from kivyfn.three.graphics.gl.core import GL
+from kivyfn.three.graphics.gl.post_processing import PostProcessChain
 from kivyfn.three.graphics.gl.targets.base import BaseTargetContext, RenderFrame
+from kivyfn.three.render.post_processing import PostProcessEffect
 from kivyfn.three.views.viewport import Viewport
 from kivyfn.three.views.view import View
 
@@ -25,6 +31,10 @@ class ScreenTarget(BaseTargetContext):
         )
 
         self.depth_test = depth_test
+        self.shadow_slot: int | None = None
+        self._shadow_binding: tuple[int, int, int] | None = None
+        self._chain: PostProcessChain | None = None
+        self._frame_chain: PostProcessChain | None = None
 
         self.build(
             RenderFrame(
@@ -38,16 +48,60 @@ class ScreenTarget(BaseTargetContext):
     # Build Helpers
     # =================================== #
 
+    @property
+    def post_processing(self) -> tuple[PostProcessEffect, ...]:
+        return self._chain.effects if self._chain else ()
+
+    def set_post_processing(
+        self, effects: tuple[PostProcessEffect, ...]
+    ) -> None:
+        if effects == self.post_processing:
+            return
+        self._chain = PostProcessChain(effects, self.size) if effects else None
+        self.ask_update()
+
     def begin(self, *_: Any) -> None:
-        self.viewport.apply()
+        if self.shadow_slot is not None:
+            # The texture group binds the map after this callback. Its slot
+            # may already hold a texture owned by the enclosing canvas.
+            active = GL.get_int(gl.GL_ACTIVE_TEXTURE)
+            GL.active_texture(self.shadow_slot)
+            texture = GL.get_int(gl.GL_TEXTURE_BINDING_2D)
+            self._shadow_binding = active, self.shadow_slot, texture
+            GL.active_texture(0)
+        # Width and height can change separately during a single layout.
+        if self._chain and self._chain.size != self.size:
+            try:
+                self._chain.resize(self.size)
+            except GraphicsCapabilityError as error:
+                self._chain = None
+                Logger.warning(f"KivyFN: {error} Rendering directly.")
+        # A custom draw callback may replace the effects for the next draw.
+        self._frame_chain = self._chain
+        if self._frame_chain:
+            self._frame_chain.capture()
+        else:
+            self.viewport.apply()
         self._apply_depth_test()
 
     def end(self, *_: Any) -> None:
-        self._restore_depth_test()
-        self.viewport.restore()
-
+        try:
+            if self._frame_chain:
+                self._frame_chain.present(self.viewport)
+            else:
+                self.viewport.restore()
+        finally:
+            self._frame_chain = None
+            self._restore_depth_test()
+            if self._shadow_binding is not None:
+                active, slot, texture = self._shadow_binding
+                self._shadow_binding = None
+                GL.active_texture(slot)
+                gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+                gl.glActiveTexture(active)
 
     def delete(self):
+        self._chain = None
         self.clear_all()
 
 

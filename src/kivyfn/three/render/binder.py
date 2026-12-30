@@ -65,11 +65,15 @@ class RenderBinderManager:
             index=index,
         )
 
-        instruction = target_stage.bind_texture(
-            uniform=source_target.attach_as,
-            texture=source_target.texture,
-            slot=record.index,
-        )
+        try:
+            instruction = target_stage.bind_texture(
+                uniform=source_target.attach_as,
+                texture=source_target.texture,
+                slot=record.index,
+            )
+        except Exception:
+            self._binding_registry.remove(record)
+            raise
 
         self._texture_bindings[record] = instruction
 

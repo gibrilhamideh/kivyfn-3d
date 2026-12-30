@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kivy.graphics import opengl as gl
+
 from kivyfn.three.types import Color
 from kivyfn.three.views.view import View
 from kivyfn.three.views.viewport import Viewport
@@ -11,6 +13,53 @@ from kivyfn.three.graphics.gl.core import GL
 from kivyfn.three.graphics.gl.targets.base import BaseTargetContext, RenderFrame
 from kivyfn.three.graphics.gl.texture import Texture2D
 from kivyfn.three.graphics.gl.utils import normalize_size
+
+
+class _ShadowState:
+    """Isolate a two-sided depth map from the enclosing Kivy canvas."""
+
+    _disabled = (
+        gl.GL_SCISSOR_TEST,
+        gl.GL_STENCIL_TEST,
+        gl.GL_CULL_FACE,
+        gl.GL_POLYGON_OFFSET_FILL,
+        gl.GL_BLEND,
+        gl.GL_DITHER,
+        gl.GL_SAMPLE_ALPHA_TO_COVERAGE,
+        gl.GL_SAMPLE_COVERAGE,
+    )
+
+    def __init__(self) -> None:
+        self.enabled = {cap: gl.glIsEnabled(cap) for cap in self._disabled}
+        self.clear_color = gl.glGetFloatv(gl.GL_COLOR_CLEAR_VALUE)
+        self.color_mask = gl.glGetBooleanv(gl.GL_COLOR_WRITEMASK)
+        self.depth_mask = gl.glGetBooleanv(gl.GL_DEPTH_WRITEMASK)[0]
+        self.depth_func = GL.get_int(gl.GL_DEPTH_FUNC)
+        self.active = GL.get_int(gl.GL_ACTIVE_TEXTURE)
+
+        # Scissor and write masks also affect glClear. Dithering or blending
+        # would corrupt the depth packed across multiple color channels.
+        for cap, enabled in self.enabled.items():
+            if enabled:
+                gl.glDisable(cap)
+        gl.glColorMask(True, True, True, True)
+        gl.glDepthMask(True)
+        gl.glDepthFunc(gl.GL_LESS)
+        # Mesh instructions expect Kivy's default texture unit.
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+
+    def restore(self) -> None:
+        gl.glClearColor(*self.clear_color)
+        gl.glColorMask(*self.color_mask)
+        gl.glDepthMask(self.depth_mask)
+        gl.glDepthFunc(self.depth_func)
+        gl.glActiveTexture(self.active)
+        for cap, enabled in self.enabled.items():
+            if enabled:
+                gl.glEnable(cap)
+            else:
+                gl.glDisable(cap)
+
 
 class Texture2DTarget(BaseTargetContext):
     def __init__(
@@ -63,6 +112,8 @@ class Texture2DTarget(BaseTargetContext):
 
         self.depth_test = depth_test
         self.push_viewport = push_viewport
+        self.shadow_pass = False
+        self._shadow_state: _ShadowState | None = None
 
         self.framebuffer_id = 0
         self.depthbuffer_id = 0
@@ -111,6 +162,9 @@ class Texture2DTarget(BaseTargetContext):
 
         self._apply_depth_test()
 
+        if self.shadow_pass:
+            self._shadow_state = _ShadowState()
+
         self._bound = True
         self.clear_framebuffer()
 
@@ -121,6 +175,9 @@ class Texture2DTarget(BaseTargetContext):
         if not self._bound:
             raise RuntimeError("Fbo2D is not bound.")
 
+        if self._shadow_state is not None:
+            self._shadow_state.restore()
+            self._shadow_state = None
         self._restore_depth_test()
         self.viewport.restore()
 

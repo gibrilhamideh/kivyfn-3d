@@ -8,7 +8,7 @@ from pprint import pformat
 import weakref
 
 from kivy.event import EventDispatcher
-from kivy.graphics import Instruction
+from kivy.graphics import Callback, Instruction
 from kivy.properties import (
     BooleanProperty,
     ObjectProperty,
@@ -19,6 +19,7 @@ from kivyfn.three.views.view import View
 from kivyfn.three.views.viewport import Viewport
 from kivyfn.three.render.config import RenderInstanceConfig
 from kivyfn.three.render.shader import Shader
+from kivyfn.three.render.post_processing import PostProcessEffect
 from kivyfn.three.graphics.gl.utils import normalize_size
 from kivyfn.three.graphics.gl import (
     BindTexture,
@@ -41,6 +42,7 @@ from kivyfn.three.types import (
 
 if TYPE_CHECKING:
     from .instanced import InstancedDraw
+    from .shadows import DirectionalShadowMap
 
 
 TextureBindable = Texture2D | TextureCube
@@ -95,7 +97,9 @@ class RenderStage(EventDispatcher):
 
         self._uniform_locations = UniformLocations(self.program)
         self._instanced_draws: set[InstancedDraw] = set()
+        self._row_guard = None
         self.shader_revision = 0
+        self.shadow_map: DirectionalShadowMap | None = None
         self._size = self.target.size
         self._size_ref: weakref.ReferenceType[RenderStage] | None = None
         self._bind_events()
@@ -165,6 +169,20 @@ class RenderStage(EventDispatcher):
 
 
     # =================================== #
+    # Post-processing
+    # =================================== #
+    @property
+    def post_processing(self) -> tuple[PostProcessEffect, ...]:
+        """Active full-screen effects, in execution order."""
+        return self.target.post_processing if self.is_screen else ()
+
+    def set_post_processing(self, *effects: PostProcessEffect) -> None:
+        """Replace a screen stage's effects. Pass no arguments to disable."""
+        if not all(isinstance(e, PostProcessEffect) for e in effects):
+            raise TypeError("Expected PostProcessEffect instances.")
+        self.require_target("screen").set_post_processing(effects)
+
+    # =================================== #
     # Uniforms
     # =================================== #
     def apply_uniform(
@@ -189,9 +207,19 @@ class RenderStage(EventDispatcher):
         self.shader_revision += 1
         self.program.vs = source
 
+    def _set_fragment_source(self, source: str) -> None:
+        self._uniform_locations.clear()
+        self.shader_revision += 1
+        self.program.fs = source
+        if not self.program.success:
+            raise RuntimeError("Could not link the receiver shader.")
+        self.sync_uniforms()
+
     def sync_shader(self) -> None:
         base = self.shader.vertex_source
         fragment = self.shader.fragment_source
+        if self.is_screen and self.shadow_map is not None:
+            fragment = self.shadow_map.receiver_source(fragment)
         if self._instanced_draws:
             from .instance_shader import instanced_vertex_source
 
@@ -205,6 +233,7 @@ class RenderStage(EventDispatcher):
                 for draw in self._instanced_draws:
                     draw.shader_failed(error)
                 self._instanced_draws.clear()
+                self._remove_row_guard()
         if not self._instanced_draws:
             self._set_vertex_source(base)
             self.program.fs = fragment
@@ -225,11 +254,19 @@ class RenderStage(EventDispatcher):
                 self._set_vertex_source(self._vertex_source)
                 self.sync_uniforms()
                 raise
+            disable = self._uniform_locations.disable_instance_rows
+            self._row_guard = Callback(disable, noadd=True)
+            self.target.texture_group.add(self._row_guard)
         self._instanced_draws.add(draw)
+
+    def _remove_row_guard(self) -> None:
+        self.target.remove_texture(self._row_guard)
+        self._row_guard = None
 
     def release_instancing(self, draw: InstancedDraw) -> None:
         self._instanced_draws.remove(draw)
         if not self._instanced_draws:
+            self._remove_row_guard()
             self._set_vertex_source(self._vertex_source)
             self.sync_uniforms()
 

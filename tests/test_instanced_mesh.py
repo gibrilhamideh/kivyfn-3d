@@ -6,6 +6,7 @@ from unittest.mock import PropertyMock, patch
 
 import numpy as np
 from kivy.clock import Clock
+from kivy.graphics import Callback
 from kivy.graphics import opengl as gl
 from kivy.lang import Builder
 from kivyfn.ui.layouts.boxlayout import FnBoxLayout
@@ -121,6 +122,31 @@ class InstancedMeshTests(unittest.TestCase):
         self.assertEqual(stats, RenderStats(1, copies, draws, copies * 12))
         raw = self.main.target.read_pixels()
         return np.frombuffer(raw, np.uint8).reshape(96, 96, 4)[:, :, :3]
+
+    def test_ordinary_draw_never_fetches_stale_instance_rows(self):
+        self.mesh.add_instance()
+        self.renderer.flush()
+        group = self.main.target
+        rows = []
+        observed = []
+
+        def prime(_):
+            program = gl.glGetIntegerv(gl.GL_CURRENT_PROGRAM)[0]
+            for i in range(3):
+                row = gl.glGetAttribLocation(program, f"kfn_row{i}".encode())
+                rows.append(row)
+                gl.glEnableVertexAttribArray(row)
+
+        def check(_):
+            for row in rows:
+                state = gl.GL_VERTEX_ATTRIB_ARRAY_ENABLED
+                observed.append(gl.glGetVertexAttribiv(row, state))
+                gl.glDisableVertexAttribArray(row)
+
+        group.texture_group.insert(0, Callback(prime))
+        group.render_group.insert(0, Callback(check))
+        self.render(1, 1)
+        self.assertEqual(observed, [0, 0, 0])
 
     def test_pixels_with_ordinary_neighbors_and_stable_handles(self):
         self.mesh.render_id = 0xFF0000

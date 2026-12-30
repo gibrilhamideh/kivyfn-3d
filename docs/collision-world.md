@@ -54,6 +54,9 @@ All positions and lengths are in world units. Use positive dimensions.
 | `SphereCollider(center, radius)` | Radius from the center |
 | `CapsuleCollider(center, radius, height)` | Y axis, height includes caps |
 
+For stationary heightmaps, see [Terrain3D and TerrainCollider](terrain.md).
+The center and dimensions below apply to the three primitive shapes.
+
 A capsule as tall as its diameter is a sphere. Shorter capsules are
 invalid. The center and box size are copied from your vectors. Assign a
 new `collider.center` to move it immediately. Editing the vector returned
@@ -89,13 +92,13 @@ camera volume or `capsule_cast(center, radius, height, direction,
 max_distance)` to test an upright player. Both return the first
 `RaycastHit` or `None`. Ray filters, direction normalization, travel
 limits and registration order apply. These casts test the entire path
-against stationary boxes, spheres and vertical capsules. No shape moves
-during the query. Use the existing picker for triangle-level queries.
+against stationary boxes, spheres, vertical capsules and terrain. No
+shape moves during the query. Use the picker for other render meshes.
 
 `distance` measures travel of the center. `point` lies on the target.
 When the cast starts touching or inside a target the distance is zero,
 even for outward motion. The normal points along a minimum separation
-direction. For a center inside the core the nearest face wins, with
+direction for primitives. Inside a primitive core the nearest face wins, with
 X, Y, Z breaking ties.
 
 Use the world and player from the first example. A short camera arm
@@ -143,13 +146,29 @@ up to that distance along the approach. It defaults to zero and must be
 smaller than the capsule radius.
 
 `is_grounded` checks support at the final position, including the skin
-margin, on surfaces up to 45 degrees from horizontal. Call
+margin, on walkable surfaces. Call
 `move(Vector3.zero())` to refresh after a teleport. The controller handles
 initial overlaps by pushing out of the deepest contact first. If recovery
 fails, `stuck` is true and the position stays unchanged. Recovery and
 sliding each take up to `max_iterations` passes (default 6). At the slide
-limit the controller drops any remaining motion. It does not climb steps
-automatically, carry the player with moving platforms or simulate forces.
+limit the controller drops any remaining motion. The caller handles moving
+platforms and forces.
+
+Set the following keywords on construction. All lengths are world units.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `slope_limit` | 45 | Maximum walkable angle in degrees, from 0 to 90 |
+| `step_offset` | 0 | Maximum height of a box step, zero disables stepping |
+| `ground_snap_distance` | 0 | Extra downward reach, zero disables snapping |
+
+A steep slope blocks uphill walking and still allows downhill sliding.
+Vertical walls never count as support. For a low box ledge, the controller
+checks overhead clearance, forward travel and landing before stepping up.
+Short movements can rest on the rounded contact near the lip. Ground
+snapping follows walkable slopes and small drops. Both options require
+horizontal travel from support and skip upward jumps and airborne moves.
+See the [terrain example](terrain.md) for a complete configuration.
 
 ## Choosing a cell size
 

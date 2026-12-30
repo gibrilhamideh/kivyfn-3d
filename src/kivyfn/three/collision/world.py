@@ -19,10 +19,12 @@ from .shapes import (
     SphereCollider,
     positive,
 )
-from .sweep import contact_point, sweep
+from .sweep import contact_point, penetration, sweep
+from .terrain import TerrainCollider
 
-_SHAPES = (BoxCollider, CapsuleCollider, SphereCollider)
-_Shape = TypeVar("_Shape", BoxCollider, CapsuleCollider, SphereCollider)
+_PRIMITIVES = (BoxCollider, CapsuleCollider, SphereCollider)
+_TARGETS = (*_PRIMITIVES, TerrainCollider)
+_Shape = TypeVar("_Shape", bound=ShapeCollider)
 
 
 def _unit(direction: Vector3):
@@ -71,8 +73,8 @@ class CollisionWorld3D:
         return self._candidates
 
     def add(self, collider: _Shape) -> _Shape:
-        if not isinstance(collider, _SHAPES):
-            raise TypeError("Expected a box, sphere or capsule collider.")
+        if not isinstance(collider, _TARGETS):
+            raise TypeError("Expected a primitive or terrain collider.")
         if collider._world is not None:
             raise ValueError("Collider already belongs to a world.")
         self._grid.add(collider)
@@ -117,6 +119,22 @@ class CollisionWorld3D:
             if layer_mask & (1 << item._layer):
                 yield item
 
+    def _deepest(self, body, *, layer_mask, include_triggers, ignore):
+        # Combine overlap and recovery so each triangle is tested once.
+        candidates = self._grid.overlap(body._bounds)
+        items = self._filter(candidates, layer_mask, include_triggers, ignore)
+        best = None
+        for item in items:
+            pair = penetration(body, item)
+            if pair is not None:
+                depth, normal = pair
+                candidate = depth, -self._order[item], normal
+                if best is None or candidate > best:
+                    best = candidate
+        if best is not None:
+            return best[0], best[2]
+        return None
+
     def overlap(
         self,
         collider: ShapeCollider,
@@ -126,14 +144,14 @@ class CollisionWorld3D:
         ignore: ShapeCollider | None = None,
     ) -> tuple[ShapeCollider, ...]:
         """Return touching shapes in registration order, excluding self."""
-        if not isinstance(collider, _SHAPES):
-            raise TypeError("Expected a shape collider.")
+        if not isinstance(collider, _PRIMITIVES):
+            raise TypeError("Query with a box, sphere or capsule.")
         candidates = self._grid.overlap(collider._bounds)
         items = self._filter(candidates, layer_mask, include_triggers, ignore)
         hits = [
             item
             for item in items
-            if item is not collider and collider._overlaps(item)
+            if item is not collider and item._overlaps(collider)
         ]
         hits.sort(key=self._order.__getitem__)
         return tuple(hits)
@@ -168,7 +186,10 @@ class CollisionWorld3D:
         items = self._filter(candidates, layer_mask, include_triggers, ignore)
         best = None
         for item in items:
-            hit = intersect_ray(item, point, unit, limit)
+            if isinstance(item, TerrainCollider):
+                hit = item._ray(point, unit, limit)
+            else:
+                hit = intersect_ray(item, point, unit, limit)
             if hit is None:
                 continue
             distance, normal = hit
@@ -228,18 +249,31 @@ class CollisionWorld3D:
         items = self._filter(candidates, layer_mask, include_triggers, ignore)
         best = None
         for item in items:
-            hit = sweep(shape, item, unit, limit)
-            if hit is None:
-                continue
-            distance, normal = hit
-            if accept is not None and not accept(unit, normal):
-                continue
-            candidate = distance, self._order[item], item, normal
+            if isinstance(item, TerrainCollider):
+                result = item._query(
+                    point, unit, limit, r, shape._core[1], accept
+                )
+                if result is None:
+                    continue
+                travel, normal, surface = result
+                distance = max(0.0, travel)
+            else:
+                hit = sweep(shape, item, unit, limit)
+                if hit is None:
+                    continue
+                distance, normal = hit
+                if accept is not None and not accept(unit, normal):
+                    continue
+                surface = None
+            candidate = distance, self._order[item], item, normal, surface
             if best is None or candidate < best:
                 best = candidate
         if best is None:
             return None
-        distance, _, target, normal = best
-        center = tuple(p + d * distance for p, d in zip(point, unit))
-        contact = contact_point(target, center, normal)
+        distance, _, target, normal, surface = best
+        if surface is None:
+            center = tuple(p + d * distance for p, d in zip(point, unit))
+            contact = contact_point(target, center, normal)
+        else:
+            contact = Vector3(*surface)
         return RaycastHit(target, distance, contact, Vector3(*normal))

@@ -123,6 +123,7 @@ class Renderer(EventDispatcher):
         hidden copies do not contribute to culled_instances.
         lod_instances counts whole models once per stage and level.
         lod_triangles includes every submitted part on every face.
+        Each post-process pass adds one draw and two triangles.
         Custom instructions and Kivy UI are excluded.
         This walks the live bindings only when requested.
         """
@@ -140,7 +141,10 @@ class Renderer(EventDispatcher):
             if stage.name in self.hidden:
                 continue
             count = stage.target.frame_count
-            passes += count
+            effects = len(stage.post_processing)
+            passes += count + effects
+            draws += effects
+            triangles += effects * 2
             bindings = self.instances.instances_of(stage_name=stage.name)
             attached = set(stage.target.render_group.children)
             ordinary = (
@@ -258,6 +262,8 @@ class Renderer(EventDispatcher):
 
         stage = self.stages.registry.require(stage_name)
 
+        if stage.is_screen and stage.shadow_map is not None:
+            self.hide_stage(stage.shadow_map.stage.name)
         self.canvas.remove(stage.target)
         self.hidden.add(stage_name)
 
@@ -270,7 +276,12 @@ class Renderer(EventDispatcher):
 
         stage = self.stages.registry.require(stage_name)
 
-        self.canvas.add(stage.target)
+        if stage.shadow_map is not None and stage.is_texture_2d:
+            self.canvas.insert(0, stage.target)
+        else:
+            if stage.shadow_map is not None:
+                self.show_stage(stage.shadow_map.stage.name)
+            self.canvas.add(stage.target)
         self.hidden.remove(stage_name)
 
     def remove_stage(
@@ -278,6 +289,11 @@ class Renderer(EventDispatcher):
         stage_name: str,
     ) -> None:
         stage = self.stages.registry.require(stage_name)
+
+        if stage.shadow_map is not None:
+            stage.shadow_map.close()
+            if stage.is_texture_2d:
+                return
 
         self.scene.overlays.clear_stage(stage.name)
 

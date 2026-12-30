@@ -6,6 +6,7 @@ from kivyfn.three.math.vector import Vector3
 
 from .raycast import _entry, _rounded
 from .shapes import _ROUND_UP, BoxCollider
+from .terrain import TerrainCollider
 
 
 def _offset(value, extent):
@@ -14,6 +15,8 @@ def _offset(value, extent):
 
 def penetration(mover, target):
     """Minimum separation depth and outward direction, including touches."""
+    if isinstance(target, TerrainCollider):
+        return target._penetration(mover)
     x, y, z = mover._center
     a, b, c = target._center
     x, y, z = x - a, y - b, z - c

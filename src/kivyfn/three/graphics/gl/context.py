@@ -11,6 +11,8 @@ from kivy.graphics.transformation import Matrix
 from kivy.graphics.opengl import (
     GL_CURRENT_PROGRAM,
     GL_FALSE,
+    glDisableVertexAttribArray,
+    glGetAttribLocation,
     glGetUniformLocation,
     glUniformMatrix4fv,
 )
@@ -81,24 +83,45 @@ class UniformLocations:
         self._shader = shader
         self._key = None
         self._locations: dict[str, int] = {}
+        self._rows: tuple[int, ...] | None = None
         self._context = get_context()
         self._context.add_reload_observer(self.clear, before=True)
 
     def clear(self, *_: Any) -> None:
-        self._key = None
+        self._key = self._rows = None
         self._locations.clear()
 
     def close(self) -> None:
         self._context.remove_reload_observer(self.clear, before=True)
         self.clear()
 
-    def get(self, program: int, name: str) -> int:
+    def _select(self, program: int) -> None:
         # Direct edits to the Kivy shader can relink the same program ID.
         key = program, self._shader.vs, self._shader.fs
         if self._key != key:
-            self._locations.clear()
+            self.clear()
             self._key = key
 
+    def disable_instance_rows(self, *_) -> None:
+        # Only private instance VAOs supply these attributes. A previous
+        # Kivy draw (e.g. FXAA) can leave arrays enabled after deleting
+        # their VBOs. Drivers may still fetch them on ordinary mesh draws
+        # even though the shader reads model_mat when kfn_instanced is 0.
+        program = GL.get_int(GL_CURRENT_PROGRAM)
+        if not program:
+            return
+        self._select(program)
+        if self._rows is None:
+            self._rows = tuple(
+                glGetAttribLocation(program, f"kfn_row{i}".encode())
+                for i in range(3)
+            )
+        for row in self._rows:
+            if row >= 0:
+                glDisableVertexAttribArray(row)
+
+    def get(self, program: int, name: str) -> int:
+        self._select(program)
         location = self._locations.get(name)
         if location is None:
             location = glGetUniformLocation(program, name.encode("utf-8"))

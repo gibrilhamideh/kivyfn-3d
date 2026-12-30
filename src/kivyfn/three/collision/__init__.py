@@ -1,5 +1,6 @@
 from .collider import Collider
 from .shapes import BoxCollider, CapsuleCollider, SphereCollider
+from .terrain import TerrainCollider
 from .world import CollisionWorld3D, RaycastHit
 
 __all__ = (
@@ -9,4 +10,5 @@ __all__ = (
     "CollisionWorld3D",
     "RaycastHit",
     "SphereCollider",
+    "TerrainCollider",
 )
