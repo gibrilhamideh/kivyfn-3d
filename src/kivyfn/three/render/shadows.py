@@ -30,12 +30,22 @@ _MARKER = "#pragma kivyfn directional_shadow"
 _FEATURE = "directional shadows"
 
 
+class _CasterShader(Shader):
+    mask_only = True
+
+    def __init__(self):
+        name = "base_color_texture"
+        self.texture_slots = {name: TEXTURE_SLOTS[name]}
+        super().__init__("caster", _PATH)
+
+
 class DirectionalShadowMap:
     """Own an orthographic pass. Direction points from light to ground.
 
     Use directionalShadow(worldPosition) in the receiver fragment shader.
     distance is the local shadow radius, bias is a depth offset in texels.
-    Move the center with set_center(). Call close() to restore direct light.
+    Use set_center() and set_direction() to move the light. Call close()
+    to restore the original shader.
     """
 
     def __init__(
@@ -57,8 +67,6 @@ class DirectionalShadowMap:
             raise ValueError("Shadow distance must be finite and positive.")
         if not isfinite(bias) or bias < 0:
             raise ValueError("Shadow bias must be finite and nonnegative.")
-        if not isfinite(direction.length) or direction.length < 1e-6:
-            raise ValueError("Light direction must be finite and nonzero.")
         stages = scene.stages
         if stages.registry.get_screen_stage(receiver.name) is not receiver:
             raise ValueError("Expected a screen stage in this scene.")
@@ -74,12 +82,7 @@ class DirectionalShadowMap:
         self.receiver = receiver
         self.resolution = resolution
         self.distance = float(distance)
-        self._direction = direction.normalize()
-        overhead = abs(self._direction.y) >= 0.99
-        up = Vector3(0, 0, 1) if overhead else Vector3(0, 1, 0)
-        self._right = self._direction.cross(up).normalize()
-        self._up = self._right.cross(self._direction)
-        self._key = None
+        self._orient(direction)
         self._binding = None
         self._context = None
         self.stage: RenderStage | None = None
@@ -87,17 +90,27 @@ class DirectionalShadowMap:
         center = center or Vector3.zero()
         if not all(map(isfinite, center)):
             raise ValueError("Shadow center must be finite.")
-        fragment = self.receiver_source(receiver.program.fs)
+        source = receiver.program.fs
+        if receiver.environment is not None:
+            source = receiver._fragment_source
+        fragment = self.receiver_source(source)
         with graphics_setup(_FEATURE):
             slot = self._texture_slot()
             texture = self._allocate()
             try:
-                shader = Shader("caster", _PATH)
+                shader = _CasterShader()
+                textures = (
+                    receiver.use_material
+                    and receiver.use_textures
+                    and "base_color_texture" in receiver.texture_slots
+                )
                 stage = scene.create_texture_2d_stage(
                     name,
                     shader,
                     "kfn_shadow_texture",
                     tags=tags,
+                    use_material=receiver.use_material,
+                    use_textures=textures,
                     size=resolution,
                     texture=texture,
                     clear_color=(1.0, 1.0, 1.0, 1.0),
@@ -106,6 +119,10 @@ class DirectionalShadowMap:
                 if not stage.program.success:
                     raise RuntimeError("Cannot link the shadow shader.")
                 stage.target.shadow_pass = True
+                if textures:
+                    stage.target.mask_slot = stage.texture_slots[
+                        "base_color_texture"
+                    ]
                 stage.view.projection = "orthographic"
                 stage.view.ortho_size = 2 * distance
                 stage.view.near = distance * 0.01
@@ -145,12 +162,7 @@ class DirectionalShadowMap:
         stage = self.receiver
         incoming = self.scene.stages.bindings.incoming(stage.name) or ()
         used = {record.index for record in incoming}
-        if stage.use_textures:
-            used.update(TEXTURE_SLOTS.values())
-        used.update(
-            item.slot for item in stage.target.texture_group.children
-            if hasattr(item, "slot")
-        )
+        used.update(stage.used_texture_slots())
         limit = GL.get_int(gl.GL_MAX_TEXTURE_IMAGE_UNITS)
         for slot in range(limit - 1, 0, -1):
             if slot not in used:
@@ -171,12 +183,30 @@ class DirectionalShadowMap:
             mag_filter="nearest",
         )
 
+    def _orient(self, direction: Vector3) -> None:
+        if not isfinite(direction.length) or direction.length < 1e-6:
+            raise ValueError("Light direction must be finite and nonzero.")
+        self._direction = direction.normalize()
+        overhead = abs(self._direction.y) >= 0.99
+        up = Vector3(0, 0, 1) if overhead else Vector3(0, 1, 0)
+        self._right = self._direction.cross(up).normalize()
+        self._up = self._right.cross(self._direction)
+        self._key = None
+
+    def set_direction(self, direction: Vector3) -> None:
+        """Rotate the light without reallocating or relinking either pass."""
+        if self.stage is None:
+            raise RuntimeError("This shadow map is closed.")
+        self._orient(direction)
+        self.set_center(self._center)
+
     def set_center(self, center: Vector3) -> None:
         """Snap the light view to its own texel grid to avoid shimmering."""
         if self.stage is None:
             raise RuntimeError("This shadow map is closed.")
         if not all(map(isfinite, center)):
             raise ValueError("Shadow center must be finite.")
+        self._center = center.copy()
         texel = 2 * self.distance / self.resolution
         axes = self._right, self._up, self._direction
         key = tuple(round(axis.dot(center) / texel) for axis in axes)

@@ -41,15 +41,15 @@ class GlbMaterials:
                 name=fallback_name,
             )
 
-        data = GlbMaterialData(
-            gltf.materials[index],
-        )
-
+        data = GlbMaterialData(gltf.materials[index])
+        # BLEND still uses the opaque path. Only MASK enables cutouts.
+        masked = data.alpha_mode == "MASK"
+        cutoff = data.alpha_cutoff if masked else None
         material = Material(
-            name=(
-                data.name
-                or fallback_name
-            ),
+            name=data.name or fallback_name,
+            alpha_mode="mask" if masked else "opaque",
+            alpha_cutoff=0.5 if cutoff is None else float(cutoff),
+            double_sided=data.double_sided,
         )
 
         if data.pbr is not None:

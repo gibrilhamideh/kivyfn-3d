@@ -170,6 +170,18 @@ class GlbMaterialData:
         return getattr(self.raw, "pbrMetallicRoughness", None)
 
     @property
+    def alpha_mode(self) -> str:
+        return getattr(self.raw, "alphaMode", None) or "OPAQUE"
+
+    @property
+    def alpha_cutoff(self) -> float | None:
+        return getattr(self.raw, "alphaCutoff", None)
+
+    @property
+    def double_sided(self) -> bool:
+        return bool(getattr(self.raw, "doubleSided", False))
+
+    @property
     def emissive_factor(self) -> list[float] | None:
         return getattr(self.raw, "emissiveFactor", None)
 

@@ -68,7 +68,7 @@ class Cylinder(Object3D):
                     x, -half_height, z,
                     nx, ny, nz,
                     u, 0.0,
-                    tangent_x, tangent_y, tangent_z, 1.0,
+                    tangent_x, tangent_y, tangent_z, -1.0,
                 ]
             )
 
@@ -77,7 +77,7 @@ class Cylinder(Object3D):
                     x, half_height, z,
                     nx, ny, nz,
                     u, 1.0,
-                    tangent_x, tangent_y, tangent_z, 1.0,
+                    tangent_x, tangent_y, tangent_z, -1.0,
                 ]
             )
 
@@ -111,7 +111,7 @@ class Cylinder(Object3D):
                 0.0, half_height, 0.0,
                 0.0, 1.0, 0.0,
                 0.5, 0.5,
-                1.0, 0.0, 0.0, 1.0,
+                1.0, 0.0, 0.0, -1.0,
             ]
         )
 
@@ -133,7 +133,7 @@ class Cylinder(Object3D):
                     0.0, 1.0, 0.0,
                     cos_a * 0.5 + 0.5,
                     sin_a * 0.5 + 0.5,
-                    1.0, 0.0, 0.0, 1.0,
+                    1.0, 0.0, 0.0, -1.0,
                 ]
             )
 

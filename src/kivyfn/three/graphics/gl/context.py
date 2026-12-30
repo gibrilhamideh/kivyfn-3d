@@ -430,10 +430,14 @@ class BindMaterial(InstructionGroup):
         self,
         *,
         material: Material,
+        disabled_flags: tuple[str, ...] = (),
+        mask_only: bool = False,
     ) -> None:
         super().__init__()
 
         self.material = material
+        self._disabled_flags = disabled_flags
+        self._mask_only = mask_only
         self.uniforms: dict[str, BindUniform] = {}
 
         self.sync(
@@ -448,11 +452,29 @@ class BindMaterial(InstructionGroup):
         if material is not None:
             self.material = material
 
-        wanted = {
-            name: value
-            for name, value in self.material.uniforms.items()
-            if value is not None
-        }
+        if self._mask_only:
+            # Reset all three components for opaque objects after a cutout.
+            mat = self.material
+            mask = [1.0, 0.0, 0.0]
+            if mat.alpha_mode == "mask":
+                mapped = (
+                    mat.base_color_texture is not None
+                    and "use_base_color_texture" not in self._disabled_flags
+                )
+                mask = [
+                    float(mat.base_color[3]),
+                    float(mat.alpha_cutoff),
+                    float(mapped),
+                ]
+            wanted = {"shadow_alpha": mask}
+        else:
+            wanted = {
+                name: value
+                for name, value in self.material.uniforms.items()
+                if value is not None
+            }
+            for name in self._disabled_flags:
+                wanted[name] = 0
 
         for name in list(self.uniforms):
             if name not in wanted:

@@ -114,10 +114,10 @@ class Plane(Object3D):
 
         elif axis == "xz":
             vertices_with_tangents = [
-                -hw, 0.0, -hh,  0, 1, 0,  0, 0,  1, 0, 0, 1,
-                 hw, 0.0, -hh,  0, 1, 0,  1, 0,  1, 0, 0, 1,
-                 hw, 0.0,  hh,  0, 1, 0,  1, 1,  1, 0, 0, 1,
-                -hw, 0.0,  hh,  0, 1, 0,  0, 1,  1, 0, 0, 1,
+                -hw, 0.0, -hh,  0, 1, 0,  0, 0,  1, 0, 0, -1,
+                 hw, 0.0, -hh,  0, 1, 0,  1, 0,  1, 0, 0, -1,
+                 hw, 0.0,  hh,  0, 1, 0,  1, 1,  1, 0, 0, -1,
+                -hw, 0.0,  hh,  0, 1, 0,  0, 1,  1, 0, 0, -1,
             ]
 
         elif axis == "yz":
@@ -364,12 +364,7 @@ class Plane(Object3D):
             )
 
         if axis == "xz":
-            return (
-                1.0,
-                0.0,
-                0.0,
-                1.0,
-            )
+            return (1.0, 0.0, 0.0, -1.0)
 
         if axis == "yz":
             return (

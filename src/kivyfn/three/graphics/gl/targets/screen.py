@@ -32,7 +32,8 @@ class ScreenTarget(BaseTargetContext):
 
         self.depth_test = depth_test
         self.shadow_slot: int | None = None
-        self._shadow_binding: tuple[int, int, int] | None = None
+        self.environment_slot: int | None = None
+        self._saved_bindings: list[tuple[int, int]] = []
         self._chain: PostProcessChain | None = None
         self._frame_chain: PostProcessChain | None = None
 
@@ -61,13 +62,14 @@ class ScreenTarget(BaseTargetContext):
         self.ask_update()
 
     def begin(self, *_: Any) -> None:
-        if self.shadow_slot is not None:
-            # The texture group binds the map after this callback. Its slot
-            # may already hold a texture owned by the enclosing canvas.
-            active = GL.get_int(gl.GL_ACTIVE_TEXTURE)
-            GL.active_texture(self.shadow_slot)
-            texture = GL.get_int(gl.GL_TEXTURE_BINDING_2D)
-            self._shadow_binding = active, self.shadow_slot, texture
+        if self.shadow_slot is not None or self.environment_slot is not None:
+            # These slots can belong to the enclosing Kivy canvas.
+            self._active_texture = GL.get_int(gl.GL_ACTIVE_TEXTURE)
+            for slot in (self.shadow_slot, self.environment_slot):
+                if slot is not None:
+                    GL.active_texture(slot)
+                    texture = GL.get_int(gl.GL_TEXTURE_BINDING_2D)
+                    self._saved_bindings.append((slot, texture))
             GL.active_texture(0)
         # Width and height can change separately during a single layout.
         if self._chain and self._chain.size != self.size:
@@ -93,12 +95,12 @@ class ScreenTarget(BaseTargetContext):
         finally:
             self._frame_chain = None
             self._restore_depth_test()
-            if self._shadow_binding is not None:
-                active, slot, texture = self._shadow_binding
-                self._shadow_binding = None
-                GL.active_texture(slot)
-                gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
-                gl.glActiveTexture(active)
+            if self._saved_bindings:
+                for slot, texture in self._saved_bindings:
+                    GL.active_texture(slot)
+                    gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+                gl.glActiveTexture(self._active_texture)
+                self._saved_bindings.clear()
 
     def delete(self):
         self._chain = None

@@ -100,6 +100,10 @@ class RenderBinderManager:
         }
 
         index = ATTACHED_TEXTURE_START_SLOT
+        stage = self._stage_registry.require(target_name)
+        if stage.has_custom_texture_slots:
+            used_slots.update(stage.used_texture_slots())
+            index = 1
 
         while index in used_slots:
             index += 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal, overload
 from pathlib import Path
 from pprint import pformat
@@ -15,9 +16,17 @@ from kivy.properties import (
     StringProperty,
 )
 
+from kivyfn.three.assets.environment import EnvironmentMap
+from kivyfn.three.render.environment import EnvironmentBinding
+from kivyfn.three.render.pbr import PBRShader
 from kivyfn.three.views.view import View
 from kivyfn.three.views.viewport import Viewport
-from kivyfn.three.render.config import RenderInstanceConfig
+from kivyfn.three.render.config import (
+    TEXTURE_SLOTS,
+    RenderInstanceConfig,
+    material_slots,
+    require_texture_slots,
+)
 from kivyfn.three.render.shader import Shader
 from kivyfn.three.render.post_processing import PostProcessEffect
 from kivyfn.three.graphics.gl.utils import normalize_size
@@ -89,6 +98,13 @@ class RenderStage(EventDispatcher):
 
         self.hot_reload = hot_reload
 
+        self.has_custom_texture_slots = shader.texture_slots is not None
+        self.texture_slots = material_slots(shader.texture_slots, use_textures)
+        self.disabled_texture_flags = tuple(
+            f"use_{name}" for name in TEXTURE_SLOTS
+            if name not in self.texture_slots
+        )
+
         self.instance_config = RenderInstanceConfig(
             use_material=use_material,
             use_textures=use_textures,
@@ -100,9 +116,15 @@ class RenderStage(EventDispatcher):
         self._row_guard = None
         self.shader_revision = 0
         self.shadow_map: DirectionalShadowMap | None = None
+        self._environment: EnvironmentBinding | None = None
+        self._environment_intensity = 1.0
+        self._environment_rotation = 0.0
         self._size = self.target.size
         self._size_ref: weakref.ReferenceType[RenderStage] | None = None
         self._bind_events()
+        self._defaults = shader.default_uniforms or {}
+        for key, value in self._defaults.items():
+            self.apply_uniform(key, value)
         self.sync_shader()
 
     # =================================== #
@@ -183,6 +205,57 @@ class RenderStage(EventDispatcher):
         self.require_target("screen").set_post_processing(effects)
 
     # =================================== #
+    # Environment lighting
+    # =================================== #
+    @property
+    def environment(self) -> EnvironmentMap | None:
+        return self._environment.environment if self._environment else None
+
+    def set_environment(self, environment: EnvironmentMap | None) -> None:
+        """Attach baked lighting to a PBR screen stage, or restore the sky."""
+        if environment is None:
+            if self._environment:
+                self._environment.close()
+                self._environment = None
+            return
+        if environment is self.environment:
+            return
+        if not isinstance(environment, EnvironmentMap):
+            raise TypeError("Expected an EnvironmentMap or None.")
+        if not self.is_screen or not isinstance(self.shader, PBRShader):
+            raise ValueError("Environment maps require a PBR screen stage.")
+        if self._environment:
+            self._environment.replace(environment)
+        else:
+            self._environment = EnvironmentBinding(self, environment)
+
+    @property
+    def environment_intensity(self) -> float:
+        return self._environment_intensity
+
+    @environment_intensity.setter
+    def environment_intensity(self, value: float) -> None:
+        value = float(value)
+        if not isfinite(value) or value < 0:
+            raise ValueError("Intensity must be finite and nonnegative.")
+        self._environment_intensity = value
+        if self._environment:
+            self._environment.sync_lighting()
+
+    @property
+    def environment_rotation(self) -> float:
+        return self._environment_rotation
+
+    @environment_rotation.setter
+    def environment_rotation(self, degrees: float) -> None:
+        degrees = float(degrees)
+        if not isfinite(degrees):
+            raise ValueError("Rotation must be finite.")
+        self._environment_rotation = degrees
+        if self._environment:
+            self._environment.sync_lighting()
+
+    # =================================== #
     # Uniforms
     # =================================== #
     def apply_uniform(
@@ -190,6 +263,14 @@ class RenderStage(EventDispatcher):
         name: str,
         value: Any,
     ) -> None:
+        # Kivy chooses integer or float uploads from the Python value.
+        default = self._defaults.get(name)
+        if isinstance(default, list):
+            value = list(map(float, value))
+            if len(value) != len(default):
+                raise ValueError(f"{name} expects {len(default)} components.")
+        elif isinstance(default, float):
+            value = float(value)
         self.target.apply_uniform(name, value)
 
     def sync_uniforms(self) -> None:
@@ -207,10 +288,18 @@ class RenderStage(EventDispatcher):
         self.shader_revision += 1
         self.program.vs = source
 
+    def _lighting_source(self, source: str) -> str:
+        # Keep the unexpanded source so shadow and environment toggles
+        # can run in either order, including after a shader reload.
+        self._fragment_source = source
+        if self.is_screen and self.target.environment_slot is not None:
+            return self.shader.environment_source(source)
+        return source
+
     def _set_fragment_source(self, source: str) -> None:
         self._uniform_locations.clear()
         self.shader_revision += 1
-        self.program.fs = source
+        self.program.fs = self._lighting_source(source)
         if not self.program.success:
             raise RuntimeError("Could not link the receiver shader.")
         self.sync_uniforms()
@@ -220,6 +309,7 @@ class RenderStage(EventDispatcher):
         fragment = self.shader.fragment_source
         if self.is_screen and self.shadow_map is not None:
             fragment = self.shadow_map.receiver_source(fragment)
+        fragment = self._lighting_source(fragment)
         if self._instanced_draws:
             from .instance_shader import instanced_vertex_source
 
@@ -282,6 +372,15 @@ class RenderStage(EventDispatcher):
     # =================================== #
     # Texture Binding
     # =================================== #
+    def used_texture_slots(self) -> set[int]:
+        used = {
+            item.slot for item in self.target.texture_group.children
+            if hasattr(item, "slot")
+        }
+        if self.use_textures:
+            used.update(self.texture_slots.values())
+        return used
+
     def bind_texture(
         self,
         *,
@@ -289,6 +388,10 @@ class RenderStage(EventDispatcher):
         texture: TextureBindable,
         slot: int,
     ) -> BindTexture:
+        if self.has_custom_texture_slots:
+            require_texture_slots(slot)
+            if slot in self.used_texture_slots():
+                raise ValueError(f"Texture slot {slot} is already reserved.")
         return self.target.bind_texture(
             uniform=uniform,
             texture=texture,
@@ -325,6 +428,9 @@ class RenderStage(EventDispatcher):
         self.target.ask_update()
 
     def delete(self) -> None:
+        if self._environment:
+            self._environment.close(deleting=True)
+            self._environment = None
         self._uniform_locations.close()
         self._unbind_events()
         self.unlink_size()

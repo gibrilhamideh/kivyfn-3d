@@ -39,16 +39,16 @@ class Cube(Object3D):
                  half,  half, -half,   0,  0, -1,   0, 1,   -1, 0,  0, 1,
 
                 # Left
-                -half, -half, -half,  -1,  0,  0,   0, 0,    0, 0, -1, 1,
-                -half, -half,  half,  -1,  0,  0,   1, 0,    0, 0, -1, 1,
-                -half,  half,  half,  -1,  0,  0,   1, 1,    0, 0, -1, 1,
-                -half,  half, -half,  -1,  0,  0,   0, 1,    0, 0, -1, 1,
+                -half, -half, -half,  -1,  0,  0,   0, 0,    0, 0,  1, 1,
+                -half, -half,  half,  -1,  0,  0,   1, 0,    0, 0,  1, 1,
+                -half,  half,  half,  -1,  0,  0,   1, 1,    0, 0,  1, 1,
+                -half,  half, -half,  -1,  0,  0,   0, 1,    0, 0,  1, 1,
 
                 # Right
-                 half, -half,  half,   1,  0,  0,   0, 0,    0, 0,  1, 1,
-                 half, -half, -half,   1,  0,  0,   1, 0,    0, 0,  1, 1,
-                 half,  half, -half,   1,  0,  0,   1, 1,    0, 0,  1, 1,
-                 half,  half,  half,   1,  0,  0,   0, 1,    0, 0,  1, 1,
+                 half, -half,  half,   1,  0,  0,   0, 0,    0, 0, -1, 1,
+                 half, -half, -half,   1,  0,  0,   1, 0,    0, 0, -1, 1,
+                 half,  half, -half,   1,  0,  0,   1, 1,    0, 0, -1, 1,
+                 half,  half,  half,   1,  0,  0,   0, 1,    0, 0, -1, 1,
 
                 # Top
                 -half,  half,  half,   0,  1,  0,   0, 0,    1, 0,  0, 1,

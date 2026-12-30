@@ -65,11 +65,18 @@ allocation fails, the screen returns to the original shader and
 markers raise `ValueError`.
 
 The default caster tag is `shadow_caster`. Use `caster_tags` to choose
-another set. The caster uses opaque `v_pos` geometry and model transforms,
+another set. The caster uses `v_pos` geometry and model transforms,
 including rigid animated parts, static batches and instanced meshes.
 Instanced culling and LOD use the light view independently of the camera.
-Material alpha tests, skinning and custom vertex displacement are outside
-this caster's scope. The pass operates independently of FXAA.
+Skinning and custom vertex displacement are outside this caster's scope.
+The pass operates independently of FXAA.
+
+For `Material(alpha_mode="mask")`, the caster uses the same cutoff and
+base color alpha as the PBR shader. If the receiver uses the base color
+texture, the caster also samples its alpha with `v_uv`. Opaque casters
+skip that texture binding. Stages with materials disabled cast solid
+shadows. Camera-specific effects such as hiding nearby twigs belong in
+the receiver shader so they leave the sun's view unchanged.
 
 ## Tuning
 

@@ -78,7 +78,7 @@ class Sphere(Object3D):
                         px, py, pz,
                         nx, ny, nz,
                         u, 1.0 - v,
-                        tangent_x, tangent_y, tangent_z, 1.0,
+                        tangent_x, tangent_y, tangent_z, -1.0,
                     ]
                 )
 

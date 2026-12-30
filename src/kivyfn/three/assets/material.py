@@ -7,16 +7,22 @@ from typing import Any
 
 from kivy.event import EventDispatcher
 from kivy.properties import (
+    BooleanProperty,
+    BoundedNumericProperty,
     ListProperty,
     NumericProperty,
     ObjectProperty,
+    OptionProperty,
     StringProperty,
 )
 
 from kivyfn.three.graphics.gl.texture import Texture2D
 
-
 MATERIAL_UNIFORM_FIELDS = {
+    "alpha_mode",
+    "alpha_cutoff",
+    "backlight_factor",
+    "double_sided",
     "metallic_factor",
     "roughness_factor",
     "emissive_factor",
@@ -76,6 +82,11 @@ class Material(EventDispatcher):
     # =================================== #
     # PBR Core Factors
     # =================================== #
+
+    alpha_mode: str = OptionProperty("opaque", options=("opaque", "mask"))
+    alpha_cutoff: float = BoundedNumericProperty(0.5, min=0.0)
+    double_sided: bool = BooleanProperty(False)
+    backlight_factor: float = BoundedNumericProperty(0.0, min=0.0)
 
     metallic_factor: float = NumericProperty(0.0)
 
@@ -163,6 +174,11 @@ class Material(EventDispatcher):
         specular_texture: Texture2D | None = None,
         displacement_texture: Texture2D | None = None,
         custom: dict[str, Any] | None = None,
+        *,
+        alpha_mode: str = "opaque",
+        alpha_cutoff: float = 0.5,
+        double_sided: bool = False,
+        backlight_factor: float = 0.0,
         **custom_values: Any,
     ) -> None:
         super().__init__()
@@ -170,6 +186,10 @@ class Material(EventDispatcher):
         self._custom: dict[str, Any] = {}
 
         self.name = name
+        self.alpha_mode = alpha_mode
+        self.alpha_cutoff = alpha_cutoff
+        self.double_sided = double_sided
+        self.backlight_factor = backlight_factor
 
         # =================================== #
         # Factors
@@ -220,6 +240,10 @@ class Material(EventDispatcher):
             )
 
         self.bind(
+            alpha_mode=self._mark_dirty,
+            alpha_cutoff=self._mark_dirty,
+            double_sided=self._mark_dirty,
+            backlight_factor=self._mark_dirty,
             metallic_factor=self._mark_dirty,
             roughness_factor=self._mark_dirty,
             emissive_factor=self._mark_dirty,
@@ -261,10 +285,14 @@ class Material(EventDispatcher):
         texture slots by the texture binding layer.
         """
         return {
+            "alpha_mode": int(self.alpha_mode == "mask"),
+            "alpha_cutoff": float(self.alpha_cutoff),
+            "double_sided": int(self.double_sided),
+            "backlight_factor": float(self.backlight_factor),
             "metallic_factor": float(self.metallic_factor),
             "roughness_factor": float(self.roughness_factor),
-            "emissive_factor": list(self.emissive_factor),
-            "base_color": list(self.base_color),
+            "emissive_factor": list(map(float, self.emissive_factor)),
+            "base_color": list(map(float, self.base_color)),
 
             "use_base_color_texture": int(self.base_color_texture is not None),
             "use_normal_texture": int(self.normal_texture is not None),
@@ -376,6 +404,12 @@ class Material(EventDispatcher):
             overrides["base_color_texture"] = overrides.pop("base_texture")
 
         return Material(
+            alpha_mode=overrides.pop("alpha_mode", self.alpha_mode),
+            alpha_cutoff=overrides.pop("alpha_cutoff", self.alpha_cutoff),
+            double_sided=overrides.pop("double_sided", self.double_sided),
+            backlight_factor=overrides.pop(
+                "backlight_factor", self.backlight_factor
+            ),
             name=overrides.pop(
                 "name",
                 self.name,

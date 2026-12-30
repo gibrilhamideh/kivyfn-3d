@@ -78,7 +78,7 @@ class Cone(Object3D):
                     x, -half_height, z,
                     nx, ny, nz,
                     u, 0.0,
-                    tangent_x, tangent_y, tangent_z, 1.0,
+                    tangent_x, tangent_y, tangent_z, -1.0,
                 ]
             )
 
@@ -87,7 +87,7 @@ class Cone(Object3D):
                     0.0, half_height, 0.0,
                     nx, ny, nz,
                     u, 1.0,
-                    tangent_x, tangent_y, tangent_z, 1.0,
+                    tangent_x, tangent_y, tangent_z, -1.0,
                 ]
             )
 

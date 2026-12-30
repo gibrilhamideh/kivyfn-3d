@@ -7,16 +7,17 @@ from typing import overload
 
 from kivy.event import EventDispatcher
 from kivy.graphics import (
+    Callback,
     InstructionGroup,
     Mesh,
 )
+from kivy.graphics import opengl as gl
 from kivy.graphics.transformation import Matrix
 
 from kivyfn.three.assets.geometry import Geometry
 from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
 from kivyfn.three.assets.material import Material
 from kivyfn.three.assets.object3d import Object3D
-from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
 from kivyfn.three.graphics.gl.context import (
     BindGeometry,
     BindMaterial,
@@ -27,9 +28,9 @@ from kivyfn.three.graphics.gl.context import (
     BindTransform,
 )
 from kivyfn.three.math.matrix import Matrix3, Matrix4
-from kivyfn.three.render.config import TEXTURE_SLOTS
 from kivyfn.three.render.stage import RenderStage
 from kivyfn.three.skinning.palette import SkinPalette
+from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
 
 
 class RenderInstanceManager:
@@ -380,6 +381,7 @@ class RenderInstance(EventDispatcher):
             flag=self.bind_geometry.use_skinning,
         )
         self._bind_material: BindMaterial | None = None
+        self._two_sided = False
 
         self.bind_object_id: BindObjectId | None = None
 
@@ -438,7 +440,11 @@ class RenderInstance(EventDispatcher):
     def bind_material(self) -> BindMaterial:
         # Depth, ID and custom passes can omit the whole material group.
         if self._bind_material is None:
-            self._bind_material = BindMaterial(material=self.material)
+            self._bind_material = BindMaterial(
+                material=self.material,
+                disabled_flags=self.stage.disabled_texture_flags,
+                mask_only=self.stage.shader.mask_only,
+            )
         return self._bind_material
 
     # =================================== #
@@ -470,11 +476,30 @@ class RenderInstance(EventDispatcher):
                 self.texture_group,
             )
 
-        instructions.append(
-            self.mesh,
+        self._two_sided = self._needs_two_sides()
+        if self._two_sided:
+            instructions.append(Callback(self._begin_two_sides))
+        instructions.append(self.mesh)
+        if self._two_sided:
+            instructions.append(Callback(self._end_two_sides))
+        return instructions
+
+    def _needs_two_sides(self) -> bool:
+        return (
+            self.stage.use_material
+            and self.material.double_sided
+            and not self.stage.shader.mask_only
         )
 
-        return instructions
+    def _begin_two_sides(self, *_):
+        # A host canvas can enable face culling around a KivyFN scene.
+        self._was_culling = gl.glIsEnabled(gl.GL_CULL_FACE)
+        if self._was_culling:
+            gl.glDisable(gl.GL_CULL_FACE)
+
+    def _end_two_sides(self, *_):
+        if self._was_culling:
+            gl.glEnable(gl.GL_CULL_FACE)
 
     def rebuild(
         self,
@@ -557,9 +582,12 @@ class RenderInstance(EventDispatcher):
             )
             return
 
+        if self.stage.shader.mask_only and self.material.alpha_mode != "mask":
+            self.clear_texture_binders(rebuild=False)
+            return
         textures = self.material.textures
 
-        for name, slot in TEXTURE_SLOTS.items():
+        for name, slot in self.stage.texture_slots.items():
             texture = textures.get(
                 name,
             )
@@ -624,6 +652,8 @@ class RenderInstance(EventDispatcher):
             self._bind_material.set_material(material)
         if self.stage.use_textures:
             self._sync_texture_binders()
+        if self._two_sided != self._needs_two_sides():
+            self.rebuild()
 
     # =================================== #
     # Visibility

@@ -14,6 +14,13 @@ from kivyfn.three.types import ShaderReloadEvent
 
 
 class Shader(EventDispatcher):
+    # Optional linear float values and vectors copied on stage creation.
+    default_uniforms = None
+    # Depth-only stages can bind just cutout coverage.
+    mask_only = False
+
+    # Opt in to a subset of Material samplers. Unit zero belongs to Kivy.
+    texture_slots: dict[str, int] | None = None
     name = StringProperty("")
     directory = ObjectProperty(None, allownone=True)
     hot_reload = BooleanProperty(False)

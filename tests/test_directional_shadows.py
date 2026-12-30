@@ -131,6 +131,25 @@ class DirectionalShadowTests(unittest.TestCase):
         self.caster.set_translation(Vector3(0, 0, -1))
         self.assertTrue(np.all(self.draw() == 255))
 
+    def test_rotate_without_reallocating_or_losing_center(self):
+        shadows = self.enable()
+        shadows.set_center(Vector3(0.5, 0.0, 0.0))
+        before = self.draw()
+        target = shadows.stage.target
+        texture = target.texture.id
+        with self.assertRaises(ValueError):
+            shadows.set_direction(Vector3.zero())
+        np.testing.assert_array_equal(before, self.draw())
+        shadows.set_direction(Vector3(0.5, 0, -1))
+        self.assertEqual(self.draw()[48, 48], 0)
+        self.assertEqual(target.texture.id, texture)
+        self.assertIs(shadows.stage.target, target)
+        shadows.set_direction(Vector3(0, 0, -1))
+        np.testing.assert_array_equal(before, self.draw())
+        shadows.close()
+        with self.assertRaises(RuntimeError):
+            shadows.set_direction(Vector3(0, 1, 0))
+
     def test_snap_and_distance_fade(self):
         shadows = self.enable()
         before = self.draw()

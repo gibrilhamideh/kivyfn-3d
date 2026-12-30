@@ -29,13 +29,17 @@ class _ShadowState:
         gl.GL_SAMPLE_COVERAGE,
     )
 
-    def __init__(self) -> None:
+    def __init__(self, mask_slot: int | None) -> None:
         self.enabled = {cap: gl.glIsEnabled(cap) for cap in self._disabled}
         self.clear_color = gl.glGetFloatv(gl.GL_COLOR_CLEAR_VALUE)
         self.color_mask = gl.glGetBooleanv(gl.GL_COLOR_WRITEMASK)
         self.depth_mask = gl.glGetBooleanv(gl.GL_DEPTH_WRITEMASK)[0]
         self.depth_func = GL.get_int(gl.GL_DEPTH_FUNC)
         self.active = GL.get_int(gl.GL_ACTIVE_TEXTURE)
+        self.mask_slot = mask_slot
+        if mask_slot is not None:
+            GL.active_texture(mask_slot)
+            self.texture = GL.get_int(gl.GL_TEXTURE_BINDING_2D)
 
         # Scissor and write masks also affect glClear. Dithering or blending
         # would corrupt the depth packed across multiple color channels.
@@ -53,6 +57,9 @@ class _ShadowState:
         gl.glColorMask(*self.color_mask)
         gl.glDepthMask(self.depth_mask)
         gl.glDepthFunc(self.depth_func)
+        if self.mask_slot is not None:
+            GL.active_texture(self.mask_slot)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, self.texture)
         gl.glActiveTexture(self.active)
         for cap, enabled in self.enabled.items():
             if enabled:
@@ -113,6 +120,7 @@ class Texture2DTarget(BaseTargetContext):
         self.depth_test = depth_test
         self.push_viewport = push_viewport
         self.shadow_pass = False
+        self.mask_slot: int | None = None
         self._shadow_state: _ShadowState | None = None
 
         self.framebuffer_id = 0
@@ -163,7 +171,7 @@ class Texture2DTarget(BaseTargetContext):
         self._apply_depth_test()
 
         if self.shadow_pass:
-            self._shadow_state = _ShadowState()
+            self._shadow_state = _ShadowState(self.mask_slot)
 
         self._bound = True
         self.clear_framebuffer()
