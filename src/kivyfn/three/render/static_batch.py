@@ -10,6 +10,7 @@ import numpy as np
 from kivy.graphics import InstructionGroup
 
 from kivyfn.three.assets.geometry import Geometry
+from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
 from kivyfn.three.assets.object3d import Object3D
 from kivyfn.three.graph.static_batch import StaticBatch3D
 from kivyfn.three.render.instances import RenderInstance, RenderInstanceManager
@@ -222,7 +223,7 @@ class StaticBatchManager:
         owner = obj.parent
         if not isinstance(owner, StaticBatch3D) or obj.is_skinned_mesh:
             return False
-        if stage.use_render_id:
+        if stage.use_render_id or isinstance(obj, InstancedMesh3D):
             return False
         if owner.stages is not None and stage.name not in owner.stages:
             return False

@@ -80,6 +80,5 @@ draw, bindings and GL errors. It exits with 0 for success, 2 when the
 feature is unavailable but ordinary rendering works, and 1 on failure.
 The readbacks are for correctness. This test does not measure frame rate.
 
-The public API currently covers detection and explicit requirements.
-The low-level draw bridge is internal. A scene-level `InstancedMesh3D`
-will use it in a later phase.
+For the scene API, see [InstancedMesh3D](instanced-mesh.md). The low-level
+draw bridge stays internal.

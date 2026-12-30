@@ -1,0 +1,245 @@
+"""Kivy callbacks for one instanced node, with one VAO per stage."""
+
+from __future__ import annotations
+
+from array import array
+from typing import TYPE_CHECKING
+
+from kivy.graphics import Callback
+from kivy.graphics import opengl as gl
+
+from kivyfn.three.assets.instanced_mesh import validate_geometry
+from kivyfn.three.graphics.gl.core import GL
+from kivyfn.three.graphics.gl.instancing import get_instancing
+
+if TYPE_CHECKING:
+    from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
+    from kivyfn.three.assets.instances import InstanceCollection
+    from kivyfn.three.graphics.gl.instancing import Instancing
+    from kivyfn.three.render.stage import RenderStage
+
+
+class _Buffers:
+    """All stages of one mesh share the same three GPU buffers."""
+
+    def __init__(self) -> None:
+        self.api: Instancing | None = None
+        self.names = ()
+        self.index_count = 0
+        self.vertex_count = 0
+        self.capacity = 0
+        self.revision = -1
+
+    def release(self) -> None:
+        if self.names and self.api is not None and self.api.is_current():
+            gl.glDeleteBuffers(
+                len(self.names), array("I", self.names).tobytes()
+            )
+        self.names = ()
+        self.api = None
+        self.capacity = 0
+        self.revision = -1
+
+    def prepare(self, api: Instancing, mesh: InstancedMesh3D) -> None:
+        # Called inside the new VAO. Upload geometry once per context.
+        if self.api is api and self.names:
+            return
+        self.release()
+        geometry = mesh.geometry
+        validate_geometry(geometry)
+        self.api = api
+        self.index_count = geometry.index_count
+        self.vertex_count = geometry.vertex_count
+        self.names = tuple(gl.glGenBuffers(3))
+        try:
+            if not all(self.names):
+                raise RuntimeError("Could not allocate instance buffers.")
+            vertex, index, _ = self.names
+            self._upload(gl.GL_ARRAY_BUFFER, vertex, geometry.vertices)
+            if geometry.index_count:
+                self._upload(
+                    gl.GL_ELEMENT_ARRAY_BUFFER, index, geometry.indices
+                )
+        except Exception:
+            self.release()
+            raise
+
+    def _upload(self, target, name, data, usage=gl.GL_STATIC_DRAW) -> None:
+        gl.glBindBuffer(target, name)
+        gl.glBufferData(target, data.nbytes, data.tobytes(), usage)
+        # Verify storage on allocation only. GL can fail without raising
+        # a Python exception, leaving the previous (smaller) buffer bound.
+        if self.api.functions.buffer_size(target) != data.nbytes:
+            raise RuntimeError(f"Could not allocate {data.nbytes} GL bytes.")
+
+    def update(self, data: InstanceCollection) -> None:
+        if data.revision == self.revision:
+            return
+        rows = data.matrices
+        start, stop = data.dirty_range
+        # A hidden stage can skip multiple commits. In that case the
+        # latest range alone would leave older edits missing.
+        if self.revision + 1 != data.revision:
+            start, stop = 0, len(rows)
+        target = gl.GL_ARRAY_BUFFER
+        if rows.nbytes > self.capacity:
+            self._upload(target, self.names[2], rows, gl.GL_DYNAMIC_DRAW)
+            self.capacity = rows.nbytes
+        elif start < stop:
+            gl.glBindBuffer(target, self.names[2])
+            chunk = rows[start:stop]
+            gl.glBufferSubData(
+                target, start * rows.strides[0], chunk.nbytes, chunk.tobytes()
+            )
+        self.revision = data.revision
+
+
+class InstancedDraw:
+    """Wrap the draw in the same material and transform bindings as a Mesh."""
+
+    def __init__(self, source: InstancedMesh3D, stage: RenderStage) -> None:
+        self.source = source
+        self.stage = stage
+        self.callback = Callback(self.draw)
+        self.error: Exception | None = None
+        other = next(iter(source._draws.values()), None)
+        self.buffers = other.buffers if other is not None else _Buffers()
+        self._vao = None
+        self._key = None
+        self._layout = None
+        self._flag = -1
+        self._enabled = False
+        source._draws[stage] = self
+        self.retry()
+
+    @property
+    def count(self) -> int:
+        if self.error is not None:
+            return 0
+        return len(self.source._data.matrices)
+
+    def retry(self) -> None:
+        self.error = None
+        try:
+            if not self._enabled:
+                self.stage.acquire_instancing(self)
+                self._enabled = True
+            self.stage.ask_update()
+        except Exception as error:  # noqa: BLE001
+            self._fail(error)
+
+    def _fail(self, error: Exception) -> None:
+        # Never unwind a Python exception through a Kivy draw callback.
+        # A temporarily unbound context also prevents VAO deletion. Keep
+        # the name until the next successful bind or explicit teardown.
+        self._key = None
+        self.error = error
+        self.source._report_error(self.stage, error)
+
+    def shader_failed(self, error: Exception) -> None:
+        self._enabled = False
+        self._fail(error)
+
+    def _release_array(self) -> None:
+        if self._vao is not None:
+            self._vao.close()
+            self._vao = None
+        self._key = None
+
+    def close(self) -> None:
+        self._release_array()
+        self.source._draws.pop(self.stage, None)
+        if not self.source._draws:
+            self.buffers.release()
+        if self._enabled:
+            self.stage.release_instancing(self)
+            self._enabled = False
+
+    def _configure(self, api: Instancing, program: int) -> None:
+        geometry = self.source.geometry
+        self.buffers.prepare(api, self.source)
+        vertex, index, transforms = self.buffers.names
+        self._flag = gl.glGetUniformLocation(program, b"kfn_instanced")
+        if self._flag < 0:
+            raise ValueError("The shader must use the model_mat uniform.")
+
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, vertex)
+        offset = 0
+        for name, size, _ in geometry.fmt:
+            location = gl.glGetAttribLocation(program, name)
+            if location >= 0:
+                gl.glEnableVertexAttribArray(location)
+                gl.glVertexAttribPointer(
+                    location,
+                    size,
+                    gl.GL_FLOAT,
+                    False,
+                    geometry.stride * 4,
+                    offset,
+                )
+            elif name == b"v_pos":
+                raise ValueError("The shader must use the v_pos attribute.")
+            offset += size * 4
+
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, transforms)
+        for row in range(3):
+            name = f"kfn_row{row}".encode()
+            location = gl.glGetAttribLocation(program, name)
+            if location < 0:
+                raise ValueError(f"Missing instance attribute {name!r}.")
+            gl.glEnableVertexAttribArray(location)
+            gl.glVertexAttribPointer(
+                location, 4, gl.GL_FLOAT, False, 48, row * 16
+            )
+            self._vao.set_divisor(location, 1)
+        if geometry.index_count:
+            gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, index)
+
+    def draw(self, *_) -> None:
+        count = self.count
+        if not count:
+            return
+        try:
+            api = get_instancing()
+            program = GL.get_int(gl.GL_CURRENT_PROGRAM)
+            if not program or not self.stage.program.success:
+                raise RuntimeError("No active shader for the instanced draw.")
+            shader = self.stage.program
+            key = (
+                api,
+                program,
+                self.stage.shader_revision,
+                shader.vs,
+                shader.fs,
+            )
+            if self._key != key or self._layout is not self.buffers.names:
+                self._release_array()
+                self._vao = api.create_vertex_array()
+            with self._vao.bind():
+                if self._key is None:
+                    self._configure(api, program)
+                    self._layout = self.buffers.names
+                    self._key = key
+                self.buffers.update(self.source._data)
+                gl.glUniform1i(self._flag, 1)
+                try:
+                    if self.buffers.index_count:
+                        self._vao.draw_elements(
+                            gl.GL_TRIANGLES,
+                            self.buffers.index_count,
+                            gl.GL_UNSIGNED_SHORT,
+                            0,
+                            count,
+                        )
+                    else:
+                        self._vao.draw_arrays(
+                            gl.GL_TRIANGLES,
+                            0,
+                            self.buffers.vertex_count,
+                            count,
+                        )
+                finally:
+                    if api.is_current():
+                        gl.glUniform1i(self._flag, 0)
+        except Exception as error:  # noqa: BLE001
+            self._fail(error)

@@ -5,6 +5,8 @@ from .views.camera import Camera
 from .render.shader import Shader
 from .assets.material import Material
 from .assets.object3d import Object3D
+from .assets.instances import Instance3D
+from .assets.instanced_mesh import InstancedMesh3D
 from .graphics.capabilities import (
     GraphicsCapabilities,
     GraphicsCapabilityError,

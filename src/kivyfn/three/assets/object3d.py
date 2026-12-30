@@ -12,11 +12,11 @@ from kivy.properties import (
 
 from kivyfn.three.collision import Collider
 from kivyfn.three.graph.node import Node3D
+from kivyfn.three.math.vector import Vector3
 
 if TYPE_CHECKING:
-    from kivyfn.three.assets.geometry import Geometry
+    from kivyfn.three.assets.geometry import Geometry, GeometryBounds
     from kivyfn.three.assets.material import Material
-    from kivyfn.three.math.vector import Vector3
     from kivyfn.three.types import OverlayAnchor
 
 class Object3D(Node3D):
@@ -294,11 +294,18 @@ class Object3D(Node3D):
     # Overlay Anchors
     # =================================== #
 
+    def get_geometry_bounds(self) -> GeometryBounds | None:
+        """Local bounds of this object's geometry, excluding children."""
+        return self.geometry.bounds
+
     def get_anchor_position(
         self,
         anchor: OverlayAnchor,
     ) -> Vector3:
-        return self.geometry.bounds.get_anchor(anchor)
+        if anchor == "origin":
+            return Vector3.zero()
+        bounds = self.get_geometry_bounds()
+        return Vector3.zero() if bounds is None else bounds.get_anchor(anchor)
 
 
 

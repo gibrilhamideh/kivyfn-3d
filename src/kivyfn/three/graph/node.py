@@ -440,7 +440,9 @@ class Node3D(EventDispatcher):
         for renderable in self.walk(
             filter="renderables",
         ):
-            bounds = renderable.geometry.bounds
+            bounds = renderable.get_geometry_bounds()
+            if bounds is None:
+                continue
 
             for corner in bounds.corners():
                 world_position = (

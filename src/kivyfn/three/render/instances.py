@@ -13,6 +13,7 @@ from kivy.graphics import (
 from kivy.graphics.transformation import Matrix
 
 from kivyfn.three.assets.geometry import Geometry
+from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
 from kivyfn.three.assets.material import Material
 from kivyfn.three.assets.object3d import Object3D
 from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
@@ -136,6 +137,7 @@ class RenderInstanceManager:
         instance = RenderInstance(
             geometry=object3d.geometry,
             material=object3d.material,
+            source=object3d if isinstance(object3d, InstancedMesh3D) else None,
             render_id=object3d.require_render_id()
             if stage.use_render_id
             else None,
@@ -344,6 +346,7 @@ class RenderInstance(EventDispatcher):
         material: Material,
         render_id: int | None,
         stage: RenderStage,
+        source: InstancedMesh3D | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -392,7 +395,14 @@ class RenderInstance(EventDispatcher):
                 uniform=target.attach_as,
             )
 
-        self.mesh = self._make_mesh(geometry)
+        self.instanced = None
+        if source is None:
+            self.mesh = self._make_mesh(geometry)
+        else:
+            from .instanced import InstancedDraw
+
+            self.instanced = InstancedDraw(source, stage)
+            self.mesh = self.instanced.callback
 
         self.instructions = []
 
@@ -412,7 +422,10 @@ class RenderInstance(EventDispatcher):
     def refresh_geometry(self, geometry: Geometry) -> None:
         """Refresh a source mesh after an explicit static batch rebuild."""
         self.geometry = geometry
-        self.mesh = self._make_mesh(geometry)
+        if self.instanced is None:
+            self.mesh = self._make_mesh(geometry)
+        else:
+            self.instanced.buffers.release()
         self.bind_geometry.use_tangents.sync(int(geometry.has_tangents))
         self.bind_geometry.use_colors.sync(int(geometry.has_colors))
         self.rebuild()
@@ -638,6 +651,8 @@ class RenderInstance(EventDispatcher):
     def destroy(
         self,
     ) -> None:
+        if self.instanced is not None:
+            self.instanced.close()
         self.clear_texture_binders(
             rebuild=False,
         )

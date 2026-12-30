@@ -361,6 +361,13 @@ class OverlayManager:
     # Dirty Marking
     # =================================== #
 
+    def invalidate_bounds(self, target: Node3D) -> None:
+        """Refresh cached anchors after changes to local mesh bounds."""
+        if not self._by_target:
+            return
+        for overlay in self.overlays_of(target=target).values():
+            overlay._invalidate_anchor()
+
     def mark_target_dirty(
         self,
         target: Node3D,

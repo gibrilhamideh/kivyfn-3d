@@ -78,9 +78,11 @@ class Functions:
         return result.value
 
     def index_buffer_size(self) -> int:
+        return self.buffer_size(0x8893)  # GL_ELEMENT_ARRAY_BUFFER
+
+    def buffer_size(self, target: int) -> int:
         result = _INT()
-        # GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE
-        self._buffer(0x8893, 0x8764, ct.byref(result))
+        self._buffer(target, 0x8764, ct.byref(result))  # GL_BUFFER_SIZE
         return result.value
 
     def create(self) -> int:

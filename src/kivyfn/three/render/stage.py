@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 from pathlib import Path
 from pprint import pformat
 import weakref
@@ -39,6 +39,8 @@ from kivyfn.three.types import (
         ShaderReloadEvent,
 )
 
+if TYPE_CHECKING:
+    from .instanced import InstancedDraw
 
 
 TextureBindable = Texture2D | TextureCube
@@ -92,6 +94,8 @@ class RenderStage(EventDispatcher):
         )
 
         self._uniform_locations = UniformLocations(self.program)
+        self._instanced_draws: set[InstancedDraw] = set()
+        self.shader_revision = 0
         self._size = self.target.size
         self._size_ref: weakref.ReferenceType[RenderStage] | None = None
         self._bind_events()
@@ -180,12 +184,54 @@ class RenderStage(EventDispatcher):
     # =================================== #
     # Shader
     # =================================== #
-    def sync_shader(self) -> None:
+    def _set_vertex_source(self, source: str) -> None:
         self._uniform_locations.clear()
-        self.program.vs = self.shader.vertex_source
-        self.program.fs = self.shader.fragment_source
+        self.shader_revision += 1
+        self.program.vs = source
 
+    def sync_shader(self) -> None:
+        base = self.shader.vertex_source
+        fragment = self.shader.fragment_source
+        if self._instanced_draws:
+            from .instance_shader import instanced_vertex_source
+
+            try:
+                self._set_vertex_source(instanced_vertex_source(base))
+                self.program.fs = fragment
+                if not self.program.success:
+                    raise ValueError("The instance shader could not link.")
+            except Exception as error:  # noqa: BLE001
+                # Keep ordinary objects usable after an incompatible reload.
+                for draw in self._instanced_draws:
+                    draw.shader_failed(error)
+                self._instanced_draws.clear()
+        if not self._instanced_draws:
+            self._set_vertex_source(base)
+            self.program.fs = fragment
+        self._vertex_source = base
         self.sync_uniforms()
+
+    def acquire_instancing(self, draw: InstancedDraw) -> None:
+        if not self._instanced_draws:
+            from .instance_shader import instanced_vertex_source
+
+            source = instanced_vertex_source(self._vertex_source)
+            try:
+                self._set_vertex_source(source)
+                if not self.program.success:
+                    raise ValueError("The instance shader could not link.")
+                self.sync_uniforms()
+            except Exception:
+                self._set_vertex_source(self._vertex_source)
+                self.sync_uniforms()
+                raise
+        self._instanced_draws.add(draw)
+
+    def release_instancing(self, draw: InstancedDraw) -> None:
+        self._instanced_draws.remove(draw)
+        if not self._instanced_draws:
+            self._set_vertex_source(self._vertex_source)
+            self.sync_uniforms()
 
     def on_shader_reload(
         self,

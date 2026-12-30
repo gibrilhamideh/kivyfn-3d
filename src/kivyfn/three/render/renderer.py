@@ -17,6 +17,7 @@ from kivyfn.three.types import LightSource, SceneObject, RenderableObject
 from kivyfn.three.lights.limits import LightLimits
 from kivyfn.three.lights.manager import LightManager
 from kivyfn.three.assets.object3d import Object3D
+from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
 from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
 from kivyfn.three.skinning.skinned_model import SkinnedModel3D
 from kivyfn.three.graph.static_batch import StaticBatch3D
@@ -94,6 +95,7 @@ class Renderer(EventDispatcher):
         self._material_queue: set[int] = set()
         self._visibility_queue: set[int] = set()
         self._morph_queue: set[int] = set()
+        self._instance_queue: set[int] = set()
         self._skinned_model_queue: set[int] = set()
         self._skinned_mesh_queue: set[int] = set()
 
@@ -112,9 +114,9 @@ class Renderer(EventDispatcher):
     def get_stats(self, stage_name: str | None = None) -> RenderStats:
         """Inspect the last flushed state without scheduling or drawing.
 
-        Count source objects per visible stage, even when they share a
-        static draw. Cubemap faces repeat draws and triangles. Custom
-        instructions and Kivy UI are excluded.
+        Count source objects and visible mesh copies per stage, even when
+        they share a draw. Cubemap faces repeat draws and triangles.
+        Custom instructions and Kivy UI are excluded.
         This walks the live bindings only when requested.
         """
         registry = self.stages.registry
@@ -138,14 +140,20 @@ class Renderer(EventDispatcher):
             )
             batched = self._batches.draws(stage, attached)
             for instance, sources in chain(ordinary, batched):
-                visible += sources
+                copies = 1
                 geometry = instance.geometry
                 indices = geometry.index_count
+                if instance.instanced is not None:
+                    copies = sources = instance.instanced.count
+                    if not copies:
+                        continue
+                    indices = indices or geometry.vertex_count
+                visible += sources
                 if not indices:
                     continue
                 draws += count
                 if geometry.mode == "triangles":
-                    triangles += count * (indices // 3)
+                    triangles += count * copies * (indices // 3)
                 elif geometry.mode in ("triangle_strip", "triangle_fan"):
                     triangles += count * max(0, indices - 2)
 
@@ -330,6 +338,10 @@ class Renderer(EventDispatcher):
             self._morph_queue.add(id(object3d))
             self._wake()
 
+    def queue_instances(self, mesh: InstancedMesh3D) -> None:
+        self._instance_queue.add(id(mesh))
+        self._wake()
+
     def queue_static_batch(self, batch: StaticBatch3D) -> None:
         self._batches.pending.add(batch)
         self._wake()
@@ -360,6 +372,13 @@ class Renderer(EventDispatcher):
 
         self.flush_lifecycle()
         self.flush_transform()
+        if self._instance_queue:
+            dirty, self._instance_queue = self._instance_queue, set()
+            for object_id in dirty:
+                mesh = self.objects.get(object_id)
+                if isinstance(mesh, InstancedMesh3D):
+                    mesh._commit_instances()
+                    self.scene.overlays.invalidate_bounds(mesh)
         self.flush_skinned_models()
         self.flush_skinned_meshes()
         if self._morph_queue:
@@ -595,6 +614,8 @@ class Renderer(EventDispatcher):
             object3d = cast(RenderableObject, child)
 
             self.objects.register(object3d)
+            if isinstance(object3d, InstancedMesh3D):
+                self._instance_queue.add(child_id)
 
             tags = self.objects.tags_of(object3d)
             desired_stages = self.stages_for_tags(tags)

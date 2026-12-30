@@ -7,11 +7,13 @@ from typing import TYPE_CHECKING, Any
 
 from kivy.input.providers.mouse import MouseMotionEvent
 
+from kivyfn.three.assets.instanced_mesh import InstancedMesh3D
 from kivyfn.three.math.vector import Vector3
 from kivyfn.three.controls.base import BaseController
 from kivyfn.three.views.transform import ViewTransform
 
 if TYPE_CHECKING:
+    from kivyfn.three.assets.instances import Instance3D
     from kivyfn.three.assets.object3d import Object3D
     from kivyfn.three.scene.scene import Scene
     from kivyfn.three.render.stage import RenderStage
@@ -26,6 +28,7 @@ class InteractionEvent:
     distance: float | None = None
     point: Vector3 | None = None
     _propagation_stopped: bool = False
+    instance: Instance3D | None = None
 
     @property
     def propagation_stopped(self) -> bool:
@@ -140,6 +143,8 @@ class BasePicker:
 
 
 class RaycastPicker(BasePicker):
+    """Pick the nearest surface using the last flushed scene transforms."""
+
     def pick(
         self,
         touch: Any,
@@ -160,15 +165,17 @@ class RaycastPicker(BasePicker):
             if not object3d.visible_in_tree:
                 continue
 
-            hit = object3d.intersects_ray(
-                origin,
-                direction,
-            )
-
-            if hit is None:
-                continue
-
-            distance, point = hit
+            if isinstance(object3d, InstancedMesh3D):
+                picked = object3d.raycast_instance(origin, direction)
+                if picked is None:
+                    continue
+                distance, point, instance = picked
+            else:
+                hit = object3d.intersects_ray(origin, direction)
+                if hit is None:
+                    continue
+                distance, point = hit
+                instance = None
 
             if closest is None or (
                 closest.distance is not None
@@ -181,12 +188,15 @@ class RaycastPicker(BasePicker):
                     direction=direction,
                     distance=distance,
                     point=point,
+                    instance=instance,
                 )
 
         return closest
 
 
 class RenderIdPicker(BasePicker):
+    """Resolve the drawn group ID, then refine only that mesh on the CPU."""
+
     def pick(
         self,
         touch: MouseMotionEvent,
@@ -210,12 +220,18 @@ class RenderIdPicker(BasePicker):
 
         origin, direction = ray
 
-        return InteractionEvent(
+        event = InteractionEvent(
             target=object3d,
             touch=touch,
             origin=origin,
             direction=direction,
         )
+        if isinstance(object3d, InstancedMesh3D):
+            hit = object3d.raycast_instance(origin, direction)
+            if hit is None:
+                return None
+            event.distance, event.point, event.instance = hit
+        return event
 
     def read_render_id(
         self,
@@ -251,6 +267,7 @@ class InteractionController(BaseController):
 
         self.picker = picker
         self.pressed: Object3D | None = None
+        self._pressed_instance: Instance3D | None = None
 
     def attach(
         self,
@@ -260,6 +277,8 @@ class InteractionController(BaseController):
         self.picker.attach(scene)
 
     def detach(self) -> None:
+        self.pressed = None
+        self._pressed_instance = None
         self.picker.detach()
         super().detach()
 
@@ -304,6 +323,7 @@ class InteractionController(BaseController):
             return False
 
         self.pressed = event.target
+        self._pressed_instance = event.instance
 
         self.dispatch_interaction(
             event.target,
@@ -331,6 +351,7 @@ class InteractionController(BaseController):
             touch=touch,
             origin=origin,
             direction=direction,
+            instance=self._pressed_instance,
         )
 
         self.dispatch_interaction(
@@ -351,6 +372,7 @@ class InteractionController(BaseController):
         ray = self.make_ray(touch)
         if ray is None:
             self.pressed = None
+            self._pressed_instance = None
             return False
 
         origin, direction = ray
@@ -360,6 +382,7 @@ class InteractionController(BaseController):
             touch=touch,
             origin=origin,
             direction=direction,
+            instance=self._pressed_instance,
         )
 
         self.dispatch_interaction(
@@ -369,5 +392,6 @@ class InteractionController(BaseController):
         )
 
         self.pressed = None
+        self._pressed_instance = None
 
         return True
