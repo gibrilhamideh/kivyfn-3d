@@ -76,3 +76,49 @@ def instanced_vertex_source(source: str) -> str:
         variant = _MODEL if match[1] == "model_mat" else _NORMAL
         source = source[:end] + _COMMON + variant + source[end:]
     return source
+
+
+_ENTRY = re.compile(r"\bvoid\s+(main)\s*\(\s*(?:void\s*)?\)\s*\{")
+_COVERAGE = """
+#ifdef GL_ES
+varying mediump float kfn_cut;
+#else
+varying float kfn_cut;
+#endif
+"""
+_FADE_VERTEX = """
+attribute float kfn_fade;
+void main() {
+    kfn_lod_main();
+    // Flag 0 is an ordinary mesh, 1 a plain instance, 2 a fade stream.
+    float t = kfn_instanced == 2 ? kfn_fade : 0.0;
+    kfn_cut = sign(t) * (1.0 + floor(abs(t) * 256.0 + 0.5));
+}
+"""
+_FADE_FRAGMENT = """
+void main() {
+    if (abs(kfn_cut) > 0.5) {
+        // A stable, high-frequency screen mask. Transpose the axes to
+        // decorrelate from common camera occlusion dither patterns.
+        vec2 p = mod(gl_FragCoord.yx, 64.0);
+        float n = fract(52.982 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+        // Half-integers keep opposite comparisons complementary despite
+        // interpolation rounding. Positive selects fine, negative coarse.
+        float rank = 1.5 + floor(n * 256.0);
+        if ((kfn_cut > 0.0) != (rank < abs(kfn_cut))) discard;
+    }
+    kfn_lod_main();
+}
+"""
+
+
+def fade_source(source: str, *, vertex: bool = False) -> str:
+    """Wrap all conditional entry points, including custom PBR fragments."""
+    code = _COMMENTS.sub(lambda m: " " * len(m[0]), source)
+    entries = list(_ENTRY.finditer(code))
+    if not entries or re.search(r"\bkfn_(?:fade|cut|lod_main)\b", code):
+        raise ValueError("Shader does not support LOD cross-fading.")
+    for entry in reversed(entries):
+        start, end = entry.span(1)
+        source = source[:start] + "kfn_lod_main" + source[end:]
+    return source + _COVERAGE + (_FADE_VERTEX if vertex else _FADE_FRAGMENT)

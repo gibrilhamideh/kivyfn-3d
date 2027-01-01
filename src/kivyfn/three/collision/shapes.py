@@ -91,6 +91,8 @@ class ShapeCollider:
             raise TypeError("Expected an integer collision layer.")
         if not 0 <= value < 32:
             raise ValueError("Collision layers range from 0 through 31.")
+        if self._world is not None and self._layer != value:
+            self._world._revision += 1
         self._layer = value
 
     @property
@@ -101,6 +103,8 @@ class ShapeCollider:
     def is_trigger(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise TypeError("is_trigger must be a bool.")
+        if self._world is not None and self._is_trigger != value:
+            self._world._revision += 1
         self._is_trigger = value
 
     @property
@@ -111,6 +115,8 @@ class ShapeCollider:
     def enabled(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise TypeError("enabled must be a bool.")
+        if self._world is not None and self._enabled != value:
+            self._world._revision += 1
         self._enabled = value
 
     def _overlaps(self, other: ShapeCollider) -> bool:

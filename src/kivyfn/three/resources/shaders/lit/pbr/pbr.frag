@@ -46,6 +46,7 @@ uniform int use_occlusion_texture;
 const float PI = 3.14159265;
 
 #pragma kivyfn environment
+#pragma kivyfn irradiance
 
 vec3 fromSRGB(vec3 c) {
     vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
@@ -148,6 +149,9 @@ vec3 pbrLighting(vec3 base, vec3 n, vec2 rm, float visibility) {
     float grazing = max(nv, clamp(abs(dot(normal, v)), 0.0, 1.0));
     color += sky_specular * fresnel(f0, grazing) * sky * (1.0 - 0.7 * blur);
 #endif
+#ifdef KIVYFN_IRRADIANCE
+    color += (1.0 - f0) * diffuse * probeLight(world, n);
+#endif
     if (use_occlusion_texture != 0)
         color *= texture2D(occlusion_texture, uv).r;
 
@@ -177,13 +181,28 @@ vec3 pbrEmission() {
     return emission;
 }
 
+#pragma kivyfn wetness
+
 #ifndef KIVYFN_CUSTOM_FRAGMENT
 void main() {
     vec3 base = pbrBaseColor();
     vec3 n = surfaceNormal();
+    vec2 rm = pbrFactors();
+#ifdef KIVYFN_DECALS
+    float coverage = decalCoverage(world, normalize(normal));
+    base *= 1.0 - coverage * 0.78;
+    rm.x = mix(rm.x, 0.85, coverage);
+#endif
+#ifdef KIVYFN_WET
+    float pool = wetCoverage(kfn_water.z);
+    wetMaterial(base, rm, 1.0);
+#endif
     bool lit = backlight_factor > 0.0 || dot(n, light_direction) < 0.0;
     float light = lit ? pbrVisibility() : 0.0;
-    vec3 color = pbrLighting(base, n, pbrFactors(), light);
+    vec3 color = pbrLighting(base, n, rm, light);
+#ifdef KIVYFN_WET
+    if (pool > 0.0) color = wetReflection(color, pool, n);
+#endif
     gl_FragColor = vec4(toSRGB(color + pbrEmission()), 1.0);
 }
 #endif

@@ -8,6 +8,11 @@ _ROUNDOFF = 8.0 * float(np.finfo(np.float32).eps)
 _MAX_FLOAT = float(np.finfo(np.float32).max)
 
 
+def clip_planes(clip: np.ndarray) -> np.ndarray:
+    """Inward half-spaces for the homogeneous clip volume -w <= xyz <= w."""
+    return np.concatenate((clip[3] + clip[:3], clip[3] - clip[:3]))
+
+
 def _build_cells(centers, radii, magnitudes, size):
     """Partition by center, then enclose every member's full box."""
     with np.errstate(over="ignore", under="ignore"):
@@ -166,7 +171,10 @@ class InstanceBounds:
         return visible
 
     def select(
-        self, clip: np.ndarray, magnitude: np.ndarray | None = None
+        self,
+        clip: np.ndarray,
+        magnitude: np.ndarray | None = None,
+        offsets: np.ndarray | None = None,
     ) -> np.ndarray | None:
         """Return ascending visible row indices, or None for the full draw."""
         if not self._count:
@@ -179,7 +187,9 @@ class InstanceBounds:
 
         # OpenGL clips against -w <= x, y, z <= w. Estimate error before
         # adding the rows, especially when the far plane nearly cancels.
-        planes = np.concatenate((clip[3] + clip[:3], clip[3] - clip[:3]))
+        planes = clip_planes(clip)
+        if offsets is not None:
+            planes[:, 3] += offsets
         scale = _ROUNDOFF * (magnitude[3] + magnitude[:3])
         error = np.concatenate((scale, scale))
         if self._cells is None:

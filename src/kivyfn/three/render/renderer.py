@@ -13,27 +13,29 @@ from kivy.clock import Clock
 from kivy.event import EventDispatcher
 from kivy.graphics import InstructionGroup
 
-from kivyfn.three.types import LightSource, SceneObject, RenderableObject
+from kivyfn.three.assets.instanced_mesh import InstancedMesh3D, InstanceGroup
+from kivyfn.three.assets.object3d import Object3D
+from kivyfn.three.assets.particles import ParticleEmitter3D
+from kivyfn.three.graph.static_batch import StaticBatch3D
 from kivyfn.three.lights.limits import LightLimits
 from kivyfn.three.lights.manager import LightManager
-from kivyfn.three.assets.object3d import Object3D
-from kivyfn.three.assets.instanced_mesh import InstanceGroup, InstancedMesh3D
-from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
-from kivyfn.three.skinning.skinned_model import SkinnedModel3D
-from kivyfn.three.graph.static_batch import StaticBatch3D
 from kivyfn.three.render.instances import RenderInstanceManager
-from kivyfn.three.render.static_batch import StaticBatchManager
-from kivyfn.three.render.stages import RenderStageManager
+from kivyfn.three.render.post_processing import post_process_passes
 from kivyfn.three.render.registry import (
     RenderMembershipRegistry,
     RenderObjectRegistry,
 )
-
+from kivyfn.three.render.skinning import SkinShader
+from kivyfn.three.render.stages import RenderStageManager
+from kivyfn.three.render.static_batch import StaticBatchManager
+from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
+from kivyfn.three.skinning.skinned_model import SkinnedModel3D
+from kivyfn.three.types import LightSource, RenderableObject, SceneObject
 
 if TYPE_CHECKING:
-    from kivyfn.three.scene.scene import Scene
     from kivyfn.three.render.binder import RenderBindingRecord
     from kivyfn.three.render.stage import RenderStage
+    from kivyfn.three.scene.scene import Scene
 
 
 @dataclass(slots=True)
@@ -56,6 +58,7 @@ class RenderStats:
     culled_instances: int = 0
     lod_instances: tuple[int, ...] = ()
     lod_triangles: tuple[int, ...] = ()
+    lod_transitions: int = 0
 
 
 class Renderer(EventDispatcher):
@@ -80,6 +83,7 @@ class Renderer(EventDispatcher):
         self.memberships = RenderMembershipRegistry()
         self.instances = RenderInstanceManager()
         self._batches = StaticBatchManager(self.instances)
+        self._emitters: dict[int, ParticleEmitter3D] = {}
 
         self.lights = LightManager(
             renderer=self,
@@ -121,9 +125,11 @@ class Renderer(EventDispatcher):
         they share a draw. Count a copy once across cubemap faces, but
         estimate draws and triangles for each face separately. Manually
         hidden copies do not contribute to culled_instances.
-        lod_instances counts whole models once per stage and level.
+        lod_instances counts models once at their dominant level.
+        lod_transitions counts models submitted to two levels per stage.
         lod_triangles includes every submitted part on every face.
         Each post-process pass adds one draw and two triangles.
+        Particles reflect the latest draw and count two triangles per quad.
         Custom instructions and Kivy UI are excluded.
         This walks the live bindings only when requested.
         """
@@ -133,7 +139,7 @@ class Renderer(EventDispatcher):
         else:
             stages = (registry.require(stage_name),)
 
-        passes = visible = draws = triangles = culled = 0
+        passes = visible = draws = triangles = culled = transitions = 0
         lod_instances = []
         lod_triangles = []
         seen = set()
@@ -141,10 +147,16 @@ class Renderer(EventDispatcher):
             if stage.name in self.hidden:
                 continue
             count = stage.target.frame_count
-            effects = len(stage.post_processing)
+            effects = post_process_passes(stage.post_processing)
             passes += count + effects
             draws += effects
             triangles += effects * 2
+            if self._emitters:
+                particles = stage.particle_stats
+                visible += particles.visible
+                triangles += 2 * particles.visible
+                draws += particles.draw_calls
+                culled += particles.culled
             bindings = self.instances.instances_of(stage_name=stage.name)
             attached = set(stage.target.render_group.children)
             ordinary = (
@@ -172,6 +184,9 @@ class Renderer(EventDispatcher):
                             lod_instances.append(0)
                             lod_triangles.append(0)
                         key = draw.visibility, level
+                        if draw.visibility not in seen:
+                            transitions += draw.visibility.transitions
+                            seen.add(draw.visibility)
                         if shown and key not in seen:
                             lod_instances[level] += shown
                             seen.add(key)
@@ -194,53 +209,40 @@ class Renderer(EventDispatcher):
             culled,
             tuple(lod_instances),
             tuple(lod_triangles),
+            transitions,
         )
 
     # =================================== #
     # Contexts
     # =================================== #
 
-    def create_screen_stage(
-        self,
-        **kwargs,
-    ) -> RenderStage:
-        stage = self.stages.create_screen_stage(
-            scene=self.scene,
-            **kwargs,
-        )
-
+    def _add_stage(self, build, options) -> RenderStage:
+        shader = options["shader"]
+        if isinstance(shader, SkinShader) and shader.max_joints:
+            shader.require_capacity()
+        stage = build(scene=self.scene, **options)
         self.canvas.add(stage.target)
-        self.add_stage_memberships(stage)
-
+        try:
+            self.add_stage_memberships(stage)
+        except Exception:
+            # A late stage can encounter a larger palette than it supports.
+            # Leave the scene usable if the caller chooses a different limit.
+            self.remove_stage(stage.name)
+            if (camera := options.get("camera")) is not None:
+                camera.detach(stage.view)
+            if not stage.is_screen and options.get("texture") is None:
+                stage.target.texture.delete()
+            raise
         return stage
 
-    def create_texture_2d_stage(
-        self,
-        **kwargs,
-    ) -> RenderStage:
-        stage = self.stages.create_texture_2d_stage(
-            scene=self.scene,
-            **kwargs,
-        )
+    def create_screen_stage(self, **kwargs) -> RenderStage:
+        return self._add_stage(self.stages.create_screen_stage, kwargs)
 
-        self.canvas.add(stage.target)
-        self.add_stage_memberships(stage)
+    def create_texture_2d_stage(self, **kwargs) -> RenderStage:
+        return self._add_stage(self.stages.create_texture_2d_stage, kwargs)
 
-        return stage
-
-    def create_texture_cube_stage(
-        self,
-        **kwargs,
-    ) -> RenderStage:
-        stage = self.stages.create_texture_cube_stage(
-            scene=self.scene,
-            **kwargs,
-        )
-
-        self.canvas.add(stage.target)
-        self.add_stage_memberships(stage)
-
-        return stage
+    def create_texture_cube_stage(self, **kwargs) -> RenderStage:
+        return self._add_stage(self.stages.create_texture_cube_stage, kwargs)
 
     def attach_output(
         self,
@@ -262,8 +264,10 @@ class Renderer(EventDispatcher):
 
         stage = self.stages.registry.require(stage_name)
 
-        if stage.is_screen and stage.shadow_map is not None:
-            self.hide_stage(stage.shadow_map.stage.name)
+        if stage.is_screen:
+            for effect in (stage.shadow_map, stage.reflection):
+                if effect is not None:
+                    self.hide_stage(effect.stage.name)
         self.canvas.remove(stage.target)
         self.hidden.add(stage_name)
 
@@ -276,11 +280,13 @@ class Renderer(EventDispatcher):
 
         stage = self.stages.registry.require(stage_name)
 
-        if stage.shadow_map is not None and stage.is_texture_2d:
+        effects = stage.shadow_map, stage.reflection
+        if stage.is_texture_2d and any(effects):
             self.canvas.insert(0, stage.target)
         else:
-            if stage.shadow_map is not None:
-                self.show_stage(stage.shadow_map.stage.name)
+            for effect in effects:
+                if effect is not None:
+                    self.show_stage(effect.stage.name)
             self.canvas.add(stage.target)
         self.hidden.remove(stage_name)
 
@@ -290,10 +296,11 @@ class Renderer(EventDispatcher):
     ) -> None:
         stage = self.stages.registry.require(stage_name)
 
-        if stage.shadow_map is not None:
-            stage.shadow_map.close()
-            if stage.is_texture_2d:
-                return
+        for effect in (stage.shadow_map, stage.reflection):
+            if effect is not None:
+                effect.close()
+                if stage.is_texture_2d:
+                    return
 
         self.scene.overlays.clear_stage(stage.name)
 
@@ -310,6 +317,11 @@ class Renderer(EventDispatcher):
     # =================================== #
     # Dirty Queue
     # =================================== #
+
+    def queue_particles(self, emitter: ParticleEmitter3D) -> None:
+        """Invalidate matching screens without rebuilding mesh bindings."""
+        for name in self.memberships.stages_of(emitter):
+            self.stages.registry.require(name).ask_update()
 
     def queue_render(
         self,
@@ -506,6 +518,8 @@ class Renderer(EventDispatcher):
                 dirty_objects.append(obj)
                 if batches and node_id in dirty_ids:
                     batches.changed(obj)
+            elif isinstance(node, ParticleEmitter3D):
+                self.queue_particles(node)
             elif batches and isinstance(node, StaticBatch3D):
                 batches.moved(node)
             elif node.is_skinned_model:
@@ -628,6 +642,8 @@ class Renderer(EventDispatcher):
             if obj is not None:
                 self.instances.sync_visibility(obj)
                 self._batches.changed(obj)
+            elif isinstance(node, ParticleEmitter3D):
+                self.queue_particles(node)
             elif node.is_light:
                 self.lights.on_visibility_dirty(cast(LightSource, node))
 
@@ -655,6 +671,13 @@ class Renderer(EventDispatcher):
             if child.is_light:
                 light = cast(LightSource, child)
                 self.lights.attach(light)
+                continue
+
+            if isinstance(child, ParticleEmitter3D):
+                self._emitters[child_id] = child
+                for name in self.stages_for_tags(child.tags):
+                    stage = self.stages.registry.require(name)
+                    self._add_emitter(child, stage)
                 continue
 
             if not child.is_renderable:
@@ -711,6 +734,11 @@ class Renderer(EventDispatcher):
             if child.is_light:
                 light = cast(LightSource, child)
                 self.lights.detach(light)
+
+            elif isinstance(child, ParticleEmitter3D):
+                self._emitters.pop(child_id, None)
+                for name in self.memberships.clear(child):
+                    self.stages.registry.require(name)._remove_emitter(child)
 
             elif child.is_renderable:
                 object3d = cast(RenderableObject, child)
@@ -796,11 +824,23 @@ class Renderer(EventDispatcher):
     # Stage Sync
     # =================================== #
 
+    def _add_emitter(
+        self, emitter: ParticleEmitter3D, stage: RenderStage
+    ) -> None:
+        if stage.is_screen and not stage.use_render_id:
+            stage._add_emitter(emitter)
+            self.memberships.register(emitter, stage.name)
+
     def add_stage_memberships(
         self,
         stage: RenderStage,
     ) -> None:
-        for tag in self.stages.registry.tags_of(stage.name):
+        tags = self.stages.registry.tags_of(stage.name)
+        for emitter in self._emitters.values():
+            if not tags.isdisjoint(emitter.tags):
+                self._add_emitter(emitter, stage)
+
+        for tag in tags:
             for object3d in self.objects.objects_of(tag):
 
                 tags = self.objects.tags_of(object3d)
@@ -827,6 +867,10 @@ class Renderer(EventDispatcher):
         object_ids = self.memberships.memberships_of(stage.name)
 
         for object_id in object_ids:
+            if (emitter := self._emitters.get(object_id)) is not None:
+                self.memberships.unregister(emitter, stage.name)
+                stage._remove_emitter(emitter)
+                continue
             object3d = self.objects.get(object_id)
             if object3d is None:
                 continue

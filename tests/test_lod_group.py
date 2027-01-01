@@ -68,6 +68,18 @@ class AuthoringTests(TestCase):
             with self.assertRaises(ValueError):
                 LODGroup3D(self.levels, hysteresis=value)
 
+    def test_fade_width_is_an_opt_in_fraction(self):
+        for width in (True, "0.1", None):
+            with self.assertRaises(TypeError):
+                LODGroup3D(self.levels, fade_width=width)
+        for width in (-1, 1, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                LODGroup3D(self.levels, fade_width=width)
+        with patch.object(lod, "get_graphics_capabilities"):
+            self.assertEqual(LODGroup3D(self.levels).fade_width, 0)
+            group = LODGroup3D(self.levels, fade_width=0.13)
+            self.assertEqual(group.fade_width, 0.13)
+
     def test_missing_capability_uses_existing_error(self):
         caps = GraphicsCapabilities("test", "2.0", reason="unavailable")
         with (

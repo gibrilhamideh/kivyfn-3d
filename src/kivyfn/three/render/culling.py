@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .frustum import InstanceBounds
+from .frustum import InstanceBounds, clip_planes
 from .instanced import TransformBuffer
 from .lod import LODSelector
 
@@ -33,11 +33,13 @@ class InstanceCulling:
         cell_size: float | None,
         enabled: bool = True,
         lod: LODGroup3D | None = None,
+        margin: float = 0.0,
     ) -> None:
         self.data = data
         self.enabled = enabled
         self.lod = lod
         self.cell_size = cell_size
+        self.margin = margin
         # Rigid model vertices already include their blueprint transforms.
         positions = [g.get_positions() for g in geometry]
         self.minimum = np.min([p.min(axis=0) for p in positions], axis=0)
@@ -75,6 +77,7 @@ class ViewRows:
     def __init__(self) -> None:
         self.buffer = TransformBuffer()
         self.indices: np.ndarray | None = None
+        self.packed: np.ndarray | None = None
         self.matrices = np.empty((0, 3, 4), np.float32)
         self.dirty_range = (0, 0)
         self.revision = 0
@@ -84,6 +87,10 @@ class ViewRows:
         self, data: InstanceCollection, indices: np.ndarray | None
     ) -> None:
         rows = data.matrices
+        if self.packed is not None:
+            self.packed = None
+            self.indices = None
+            self._source_revision = -1
         same = indices is self.indices or (
             indices is not None
             and self.indices is not None
@@ -108,6 +115,35 @@ class ViewRows:
         self._source_revision = data.revision
         self.dirty_range = start, stop
         self.revision += 1
+
+    def sync_faded(
+        self, data: InstanceCollection, indices: np.ndarray, fades: np.ndarray
+    ) -> None:
+        """Interleave a signed cutoff with each affine transform."""
+        same = (
+            self.packed is not None
+            and self._source_revision == data.revision
+            and np.array_equal(self.indices, indices)
+        )
+        if same:
+            if np.array_equal(self.packed[:, 12], fades):
+                return
+        else:
+            self.packed = np.empty((len(indices), 13), np.float32)
+            self.matrices = self.packed[:, :12].reshape(-1, 3, 4)
+            self.matrices[:] = data.matrices[indices]
+            self.indices = indices
+            self._source_revision = data.revision
+        self.packed[:, 12] = fades
+        self.dirty_range = 0, len(indices)
+        self.revision += 1
+
+    def is_primary(self, index: int) -> bool:
+        """Pick the dominant mesh without depending on the dither pattern."""
+        if self.packed is None:
+            return True
+        cutoff = self.packed[index, 12]
+        return cutoff == 0 or cutoff >= 0.5 or -0.5 < cutoff < 0
 
 
 def _union(selections):
@@ -139,10 +175,9 @@ class StageVisibility:
         self._first = 0
         self._skipped = 0
         self._visible = (0,) * count
-        if lod is not None:
-            thresholds = tuple(level.screen_height for level in lod.levels)
-            self._selector = LODSelector(thresholds, lod.hysteresis)
-            self._bias = lod.stage_lod_bias.get(stage.name, 1.0)
+        self._bias = None
+        self._fade_width = 0.0
+        self.transitions = 0
         self._hidden: set[InstancedMesh3D] = set()
         self._models: dict[InstancedMesh3D, tuple[float, ...]] = {}
         self._revision = -1
@@ -176,6 +211,17 @@ class StageVisibility:
             self.group.release(self.stage)
 
     def _sync(self) -> None:
+        lod = self.group.lod
+        if lod is not None:
+            scale = lod.stage_lod_bias.get(self.stage.name, 1.0)
+            bias = scale * lod.lod_bias
+            width = lod.fade_width if self.stage.lod_fade_active else 0.0
+            if bias != self._bias or width != self._fade_width:
+                self._bias = bias
+                self._fade_width = width
+                limits = tuple(level.screen_height for level in lod.levels)
+                self._selector = LODSelector(limits, lod.hysteresis, width)
+                self._revision = -1
         data = self.group.data
         uniforms = self.stage.uniforms
         projection = uniforms["projection_mat"]
@@ -216,8 +262,14 @@ class StageVisibility:
                 # Large camera and group translations can cancel in clip
                 # space after the GPU has already rounded world positions.
                 scale = np.abs(projection_mat) @ np.abs(view_mat)
+                offsets = None
+                if margin := self.group.margin:
+                    # Use world plane normals before applying model scale.
+                    # Retain the unmodified clip transforms for LOD.
+                    normals = clip_planes(clip[:, :3])
+                    offsets = margin * np.linalg.norm(normals, axis=1)
                 selected = _union(
-                    bounds.select(matrix, scale @ np.abs(model))
+                    bounds.select(matrix, scale @ np.abs(model), offsets)
                     for matrix, model in zip(clips, models)
                 )
             selections[face] = selected
@@ -238,6 +290,7 @@ class StageVisibility:
         group = self.group
         data = group.data
         available = sorted({part.lod_level for part in active})
+        self.transitions = 0
         if not available:
             self._visible = (0,) * len(self.views)
             self._skipped = 0
@@ -247,6 +300,17 @@ class StageVisibility:
         self._skipped = (
             0 if chosen is None else len(data.matrices) - len(chosen)
         )
+        # With hidden or missing levels, keep the nearest complete
+        # substitute. Fading against an absent draw would punch holes.
+        if self._fade_width and len(available) == len(self.views):
+            levels, fades, self._visible = self._selector.select_faded(
+                data, chosen, transforms, group.bounds(), self._bias
+            )
+            self.transitions = sum(map(len, levels)) - sum(self._visible)
+            for views, indices, values in zip(self.views, levels, fades):
+                views[None].sync_faded(data, indices, values)
+            return
+
         # Pick once per light. Neighbouring faces must agree at seams.
         eye = self.stage.view.get_camera_position() if self.cube else None
         levels = self._selector.select(
@@ -272,7 +336,11 @@ class StageVisibility:
             else:
                 streams = levels
             for views, indices in zip(self.views, streams):
-                views[face].sync(data, indices)
+                if self._fade_width:
+                    fades = np.zeros(len(indices), np.float32)
+                    views[face].sync_faded(data, indices, fades)
+                else:
+                    views[face].sync(data, indices)
 
     def current(self, level: int | None = None) -> ViewRows:
         self._sync()
@@ -295,7 +363,8 @@ class StageVisibility:
                 visible = len(views[None].matrices)
             skipped = total - visible
         if not self.per_face:
-            calls = self.stage.target.frame_count if visible else 0
-            return visible, skipped, calls, visible * calls
+            submitted = len(views[None].matrices)
+            calls = self.stage.target.frame_count if submitted else 0
+            return visible, skipped, calls, submitted * calls
         sizes = [len(rows.matrices) for rows in views.values()]
         return visible, skipped, sum(map(bool, sizes)), sum(sizes)

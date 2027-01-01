@@ -58,6 +58,8 @@ class LODGroup3D(InstancedModel3D):
 
     List levels from finest to coarsest, ending at zero. A stage bias below
     one favors cheaper geometry. Hysteresis is relative to each boundary.
+    A positive fade_width replaces hysteresis on compatible screen stages
+    with a dithered transition extending that fraction either side.
     """
 
     def __init__(
@@ -66,11 +68,13 @@ class LODGroup3D(InstancedModel3D):
         name: str = "",
         *,
         hysteresis: float = 0.08,
+        fade_width: float = 0.0,
         stage_lod_bias: Mapping[str, float] | None = None,
         tags: set[str] | None = None,
         new_material: bool = True,
         frustum_culling: bool = False,
         cell_size: float | None = None,
+        culling_margin: float = 0.0,
         **kwargs,
     ) -> None:
         from kivyfn.three.assets.model_parts import build_parts
@@ -86,7 +90,11 @@ class LODGroup3D(InstancedModel3D):
         self._hysteresis = _number("hysteresis", hysteresis)
         if not 0 <= self._hysteresis < 1:
             raise ValueError("hysteresis must be in [0, 1).")
+        self._fade_width = _number("fade_width", fade_width)
+        if not 0 <= self._fade_width < 1:
+            raise ValueError("fade_width must be in [0, 1).")
 
+        self._lod_bias = 1.0
         biases = {}
         if stage_lod_bias is not None:
             if not isinstance(stage_lod_bias, Mapping):
@@ -107,7 +115,14 @@ class LODGroup3D(InstancedModel3D):
             for level in self._levels
         )
         self._init_model(
-            parts, name, tags, frustum_culling, cell_size, lod=self, **kwargs
+            parts,
+            name,
+            tags,
+            frustum_culling,
+            cell_size,
+            culling_margin,
+            lod=self,
+            **kwargs,
         )
 
     @property
@@ -126,6 +141,23 @@ class LODGroup3D(InstancedModel3D):
     @property
     def hysteresis(self) -> float:
         return self._hysteresis
+
+    @property
+    def fade_width(self) -> float:
+        """Relative half-width of each screen fade, or zero to switch."""
+        return self._fade_width
+
+    @property
+    def lod_bias(self) -> float:
+        """Live multiplier for every stage's configured detail bias."""
+        return self._lod_bias
+
+    @lod_bias.setter
+    def lod_bias(self, value: float) -> None:
+        bias = _number("LOD bias", value)
+        if bias <= 0:
+            raise ValueError("LOD bias must be positive.")
+        self._lod_bias = bias
 
     @property
     def stage_lod_bias(self) -> Mapping[str, float]:

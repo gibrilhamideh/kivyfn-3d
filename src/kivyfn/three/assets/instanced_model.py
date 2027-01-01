@@ -42,6 +42,7 @@ class InstancedModel3D(InstanceGroup, Node3D):
         new_material: bool = True,
         frustum_culling: bool = False,
         cell_size: float | None = None,
+        culling_margin: float = 0.0,
         **kwargs,
     ) -> None:
         from kivyfn.three.assets.model_parts import build_parts
@@ -49,7 +50,13 @@ class InstancedModel3D(InstanceGroup, Node3D):
         get_graphics_capabilities().require_instancing()
         sources = build_parts(blueprint, scene, new_material=new_material)
         self._init_model(
-            (sources,), name, tags, frustum_culling, cell_size, **kwargs
+            (sources,),
+            name,
+            tags,
+            frustum_culling,
+            cell_size,
+            culling_margin,
+            **kwargs,
         )
 
     def _init_model(
@@ -59,12 +66,15 @@ class InstancedModel3D(InstanceGroup, Node3D):
         tags: set[str] | None,
         frustum_culling: bool,
         cell_size: float | None,
+        culling_margin: float,
         *,
         lod: LODGroup3D | None = None,
         **kwargs,
     ) -> None:
         geometry = tuple(part.geometry for level in levels for part in level)
-        self._init_instances(geometry, frustum_culling, cell_size, lod)
+        self._init_instances(
+            geometry, frustum_culling, cell_size, culling_margin, lod
+        )
         self._parts: tuple[InstancedMesh3D, ...] = ()
         super().__init__(name=name, **kwargs)
         extra = set(tags or ())

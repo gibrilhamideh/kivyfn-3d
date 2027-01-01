@@ -14,6 +14,8 @@ from kivyfn.three.parsers.glb.blueprint import GlbBlueprint
 class GlbOptions:
     flip_v: bool = False
     flip_winding: bool = False
+    embedded_only: bool = False
+    reload_textures: bool = False
 
 
 @dataclass(slots=True)

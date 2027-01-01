@@ -7,9 +7,14 @@ _MAX_CELLS = 256
 
 
 def _span(bounds, size, pad=0.0):
-    low, high = bounds
-    x, y, z = (floor((v - pad) / size) for v in low)
-    i, j, k = (floor((v + pad) / size) for v in high)
+    # Moving proxies compute these limits for both placement and queries.
+    (a, b, c), (d, e, f) = bounds
+    x = floor((a - pad) / size)
+    y = floor((b - pad) / size)
+    z = floor((c - pad) / size)
+    i = floor((d + pad) / size)
+    j = floor((e + pad) / size)
+    k = floor((f + pad) / size)
     if (i - x + 1) * (j - y + 1) * (k - z + 1) > _MAX_CELLS:
         return None
     return range(x, i + 1), range(y, j + 1), range(z, k + 1)
@@ -52,6 +57,8 @@ class SpatialHash:
         self._remove(shape, _span(shape._bounds, self.size))
 
     def move(self, shape, bounds):
+        if shape._bounds == bounds:
+            return
         before = _span(shape._bounds, self.size)
         after = _span(bounds, self.size)
         if before != after:

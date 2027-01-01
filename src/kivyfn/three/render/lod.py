@@ -15,7 +15,10 @@ class LODSelector:
     """Keep one detail history per camera, keyed by stable instance handles."""
 
     def __init__(
-        self, thresholds: tuple[float, ...], hysteresis: float
+        self,
+        thresholds: tuple[float, ...],
+        hysteresis: float,
+        fade_width: float = 0.0,
     ) -> None:
         # Negate the descending boundaries so searchsorted picks the first
         # matching level. The last level catches every remaining instance.
@@ -26,6 +29,65 @@ class LODSelector:
         self._handles = ()
         self._levels = np.empty(0, dtype=np.intp)
         self._hidden = {}
+        self._bands = ()
+        if fade_width:
+            # Keep each band centred and disjoint even for close thresholds.
+            heights = -self._limits
+            widths = heights * fade_width
+            gaps = np.diff(self._limits) * 0.5
+            widths[:-1] = np.minimum(widths[:-1], gaps)
+            widths[1:] = np.minimum(widths[1:], gaps)
+            self._bands = tuple(zip(heights - widths, heights + widths))
+
+    def select_faded(
+        self,
+        data: InstanceCollection,
+        selected: np.ndarray | None,
+        transforms: list[np.ndarray],
+        bounds: InstanceBounds,
+        bias: float,
+    ) -> tuple[
+        tuple[np.ndarray, ...], tuple[np.ndarray, ...], tuple[int, ...]
+    ]:
+        """Return rows, signed fine coverage and unique counts per level.
+
+        A screen-space ramp replaces hysteresis. Opposite signs select
+        complementary pixels of the same mask. Zero means fully opaque.
+        """
+        if not self._bands:
+            rows = self.select(data, selected, transforms, bounds, bias)
+            solid = tuple(np.zeros(len(r), np.float32) for r in rows)
+            return rows, solid, tuple(map(len, rows))
+
+        if selected is not None:
+            selected = np.asarray(selected, dtype=np.intp)
+            if np.any(selected[1:] <= selected[:-1]):
+                selected = np.unique(selected)
+        sizes = bounds.projected_sizes(transforms, selected)
+        sizes *= bias
+        primary = self._limits.searchsorted(-sizes)
+        visible = np.bincount(primary, minlength=len(self._bands) + 1)
+        levels, fades = [], []
+        weights = np.zeros(len(sizes), np.float32)
+
+        def emit(mask):
+            ids = np.flatnonzero(mask)
+            levels.append(ids if selected is None else selected[ids])
+            fades.append(weights[ids])
+
+        remaining = True
+        for low, high in self._bands:
+            fine = sizes > low if high > low else sizes >= low
+            coarse = sizes < high
+            overlap = fine & coarse
+            weights[overlap] = (sizes[overlap] - low) / (high - low)
+            emit(remaining & fine)
+            # Keep only this edge's weights for the coarser draw.
+            weights[~overlap] = 0
+            weights *= -1
+            remaining = coarse
+        emit(remaining)
+        return tuple(levels), tuple(fades), tuple(visible.tolist())
 
     def _history(self, data: InstanceCollection) -> np.ndarray:
         # Commits reuse the same tuple until the packed row order changes.

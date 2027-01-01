@@ -36,55 +36,74 @@ class GlbAccessor:
     ) -> None:
         self.context = context
 
-    def read(
-        self,
-        index: int | None,
-    ) -> np.ndarray | None:
+    def _rows(self, index, offset, count, dtype, width):
+        view = self.context.gltf.bufferViews[index]
+        if view.buffer != 0:
+            raise ValueError("GLB accessors require a single binary buffer.")
+        item = np.dtype(dtype).newbyteorder("<")
+        size = width * item.itemsize
+        stride = view.byteStride or size
+        end = offset + (count - 1) * stride + size
+        if offset < 0 or count < 1 or stride < size or end > view.byteLength:
+            raise ValueError("GLB accessor exceeds its buffer view.")
+        return np.ndarray(
+            shape=(count, width),
+            dtype=item,
+            buffer=self.context.buffer_bytes,
+            offset=(view.byteOffset or 0) + offset,
+            strides=(stride, item.itemsize),
+        )
+
+    def read(self, index: int | None) -> np.ndarray | None:
         if index is None:
             return None
 
-        gltf = self.context.gltf
-        buffer_bytes = self.context.buffer_bytes
+        acc = self.context.gltf.accessors[index]
+        dtype = self.dtype(acc.componentType)
+        width = self.component_count(acc.type)
+        if acc.bufferView is None:
+            if acc.sparse is None:
+                return None
+            array = np.zeros((acc.count, width), dtype=dtype)
+        else:
+            array = self._rows(
+                acc.bufferView, acc.byteOffset or 0, acc.count, dtype, width
+            )
+            if acc.sparse is not None:
+                array = array.copy()
 
-        accessor = gltf.accessors[index]
-
-        if accessor.bufferView is None:
-            return None
-
-        view = gltf.bufferViews[accessor.bufferView]
-
-        view_offset = view.byteOffset or 0
-        accessor_offset = accessor.byteOffset or 0
-        stride = view.byteStride or 0
-        count = accessor.count
-
-        dtype = self.dtype(accessor.componentType)
-        component_count = self.component_count(accessor.type)
-
-        dtype_info = np.dtype(dtype)
-        element_size = dtype_info.itemsize * component_count
-        start = view_offset + accessor_offset
-
-        if stride and stride != element_size:
-            return np.ndarray(
-                shape=(count, component_count),
-                dtype=dtype,
-                buffer=buffer_bytes,
-                offset=start,
-                strides=(
-                    stride,
-                    dtype_info.itemsize,
-                ),
+        sparse = acc.sparse
+        if sparse is not None:
+            source = sparse.indices
+            if source.componentType not in (5121, 5123, 5125):
+                raise ValueError("Sparse row indices must be unsigned.")
+            ids = self._rows(
+                source.bufferView,
+                source.byteOffset or 0,
+                sparse.count,
+                self.dtype(source.componentType),
+                1,
+            ).ravel()
+            if ids[-1] >= acc.count or np.any(ids[1:] <= ids[:-1]):
+                raise ValueError("Invalid sparse accessor indices.")
+            values = sparse.values
+            array[ids] = self._rows(
+                values.bufferView,
+                values.byteOffset or 0,
+                sparse.count,
+                dtype,
+                width,
             )
 
-        array = np.frombuffer(
-            buffer_bytes,
-            dtype=dtype,
-            count=count * component_count,
-            offset=start,
-        )
-
-        return array.reshape((count, component_count))
+        if acc.normalized:
+            if acc.componentType not in (5120, 5121, 5122, 5123):
+                raise ValueError("Only byte and short data can be normalized.")
+            array = array.astype(np.float32)
+            array /= np.iinfo(dtype).max
+            # Signed minima (-128 or -32768) also represent -1.0.
+            if np.issubdtype(dtype, np.signedinteger):
+                np.maximum(array, -1.0, out=array)
+        return array
 
     def bytes(
         self,

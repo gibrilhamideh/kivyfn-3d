@@ -22,6 +22,8 @@ MATERIAL_UNIFORM_FIELDS = {
     "alpha_mode",
     "alpha_cutoff",
     "backlight_factor",
+    "wind_strength",
+    "bend_strength",
     "double_sided",
     "metallic_factor",
     "roughness_factor",
@@ -87,6 +89,10 @@ class Material(EventDispatcher):
     alpha_cutoff: float = BoundedNumericProperty(0.5, min=0.0)
     double_sided: bool = BooleanProperty(False)
     backlight_factor: float = BoundedNumericProperty(0.0, min=0.0)
+
+    # Maximum world-space tip displacements on wind-enabled PBR stages.
+    wind_strength: float = BoundedNumericProperty(0.0, min=0.0)
+    bend_strength: float = BoundedNumericProperty(0.0, min=0.0)
 
     metallic_factor: float = NumericProperty(0.0)
 
@@ -179,6 +185,8 @@ class Material(EventDispatcher):
         alpha_cutoff: float = 0.5,
         double_sided: bool = False,
         backlight_factor: float = 0.0,
+        wind_strength: float = 0.0,
+        bend_strength: float = 0.0,
         **custom_values: Any,
     ) -> None:
         super().__init__()
@@ -190,6 +198,8 @@ class Material(EventDispatcher):
         self.alpha_cutoff = alpha_cutoff
         self.double_sided = double_sided
         self.backlight_factor = backlight_factor
+        self.wind_strength = wind_strength
+        self.bend_strength = bend_strength
 
         # =================================== #
         # Factors
@@ -244,6 +254,8 @@ class Material(EventDispatcher):
             alpha_cutoff=self._mark_dirty,
             double_sided=self._mark_dirty,
             backlight_factor=self._mark_dirty,
+            wind_strength=self._mark_dirty,
+            bend_strength=self._mark_dirty,
             metallic_factor=self._mark_dirty,
             roughness_factor=self._mark_dirty,
             emissive_factor=self._mark_dirty,
@@ -410,6 +422,8 @@ class Material(EventDispatcher):
             backlight_factor=overrides.pop(
                 "backlight_factor", self.backlight_factor
             ),
+            wind_strength=overrides.pop("wind_strength", self.wind_strength),
+            bend_strength=overrides.pop("bend_strength", self.bend_strength),
             name=overrides.pop(
                 "name",
                 self.name,

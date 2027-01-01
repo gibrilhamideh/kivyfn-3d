@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import cast
 
 import numpy as np
 
@@ -21,15 +20,15 @@ from kivyfn.three.animations.types import (
     AnimationTargetProtocol,
 )
 from kivyfn.three.graph.node import Node3D
-from kivyfn.three.math.transform import Transform
+from kivyfn.three.graphics.gl.texture import Texture2D
 from kivyfn.three.parsers.glb.instance import GlbInstance
 from kivyfn.three.parsers.glb.node import GlbNode, GlbNodeFilter
 from kivyfn.three.parsers.glb.scene import GlbScene
 from kivyfn.three.parsers.glb.skin import GlbSkin
-from kivyfn.three.skinning.skinned_model import SkinnedModel3D
-from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
 from kivyfn.three.skinning.skeleton import Skeleton
 from kivyfn.three.skinning.skin import Skin
+from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
+from kivyfn.three.skinning.skinned_model import SkinnedModel3D
 
 
 @dataclass(slots=True)
@@ -64,6 +63,14 @@ class GlbBlueprint:
     # Set by parser after scenes are loaded.
     default_scene: GlbScene = field(init=False)
 
+    textures: tuple[Texture2D, ...] = field(default=(), repr=False)
+
+    def release_textures(self) -> None:
+        """Release shared GL textures after removing all live instances."""
+        for texture in self.textures:
+            texture.delete()
+        self.textures = ()
+
     def instantiate(
         self,
         scene: int | GlbScene | None = None,
@@ -76,9 +83,7 @@ class GlbBlueprint:
         by_gltf_index: dict[int, Node3D] = {}
         bone_bindings: dict[int, list[tuple[SkinnedModel3D, int]]] = {}
 
-        classification = self._classify_nodes(
-            glb_scene,
-        )
+        classification = self._classify_nodes(glb_scene)
 
         root = Node3D(
             name=instance_name or glb_scene.name or "Scene",
@@ -98,6 +103,7 @@ class GlbBlueprint:
 
         self._bind_skins(
             glb_scene=glb_scene,
+            classification=classification,
             root=root,
             by_gltf_index=by_gltf_index,
             bone_bindings=bone_bindings,
@@ -105,6 +111,7 @@ class GlbBlueprint:
 
         animations = self._bind_animations(
             root=root,
+            animated=classification.animated_targets,
             by_gltf_index=by_gltf_index,
             bone_bindings=bone_bindings,
         )
@@ -113,6 +120,11 @@ class GlbBlueprint:
             root=root,
             by_gltf_index=by_gltf_index,
             animations=animations,
+            _attachments=tuple(
+                (by_gltf_index[index], *bindings[0])
+                for index, bindings in bone_bindings.items()
+                if index in by_gltf_index
+            ),
         )
 
     def set_default_scene(
@@ -170,494 +182,170 @@ class GlbBlueprint:
         self,
         *,
         root: Node3D,
+        animated: set[int],
         by_gltf_index: dict[int, Node3D],
         bone_bindings: dict[int, list[tuple[SkinnedModel3D, int]]],
     ) -> AnimationController | None:
         if self.animations is None or self.animations.is_empty:
             return None
 
-        animated_targets: set[int] = {
+        targets: dict[AnimationTarget, AnimationTargetProtocol] = {}
+        for index in animated:
+            # One glTF node can drive multiple skins and a rigid prop. Pure
+            # bone tracks retain their single target for packed sampling.
+            group: list[AnimationTargetProtocol] = [
+                BoneAnimationTarget(model=model, bone_index=bone_index)
+                for model, bone_index in bone_bindings.get(index, ())
+            ]
+            if index in by_gltf_index:
+                group.append(NodeAnimationTarget(by_gltf_index[index]))
+            if len(group) == 1:
+                targets[index] = group[0]
+            elif group:
+                targets[index] = MultiBoneAnimationTarget(tuple(group))
+
+        return self.animations.bind(AnimationBinding(root, targets))
+
+    def _animated_targets(self) -> set[int]:
+        if self.animations is None:
+            return set()
+        return {
             channel.target
             for clip in self.animations.clips.values()
             for channel in clip.channels
             if isinstance(channel.target, int)
         }
 
-        targets: dict[AnimationTarget, AnimationTargetProtocol] = {}
-
-        missing_targets: set[int] = set()
-
-        for gltf_index in animated_targets:
-            bindings = bone_bindings.get(
-                gltf_index,
-            )
-
-            if bindings:
-                grouped: dict[tuple[int, int], tuple[SkinnedModel3D, int]] = {}
-
-                for model, bone_index in bindings:
-                    group_key = (
-                        id(model),
-                        bone_index,
-                    )
-
-                    if group_key in grouped:
-                        continue
-
-                    grouped[group_key] = (
-                        model,
-                        bone_index,
-                    )
-
-                bone_targets = tuple(
-                    BoneAnimationTarget(
-                        model=model,
-                        bone_index=bone_index,
-                    )
-                    for model, bone_index in grouped.values()
-                )
-
-                if len(bone_targets) == 1:
-                    targets[gltf_index] = bone_targets[0]
-
-                elif bone_targets:
-                    targets[gltf_index] = MultiBoneAnimationTarget(
-                        bone_targets,
-                    )
-
-                continue
-
-            node = by_gltf_index.get(
-                gltf_index,
-            )
-
-            if node is not None:
-                targets[gltf_index] = NodeAnimationTarget(
-                    node,
-                )
-                continue
-
-            missing_targets.add(
-                gltf_index,
-            )
-
-
-        return self.animations.bind(
-            AnimationBinding(
-                root=root,
-                targets=targets,
-            )
-        )
-
     def _bind_skins(
         self,
         *,
         glb_scene: GlbScene,
+        classification: GlbNodeClassification,
         root: Node3D,
         by_gltf_index: dict[int, Node3D],
         bone_bindings: dict[int, list[tuple[SkinnedModel3D, int]]],
     ) -> None:
-        model_cache: dict[int, SkinnedModel3D] = {}
-
-        for glb_node in self._walk_scene(glb_scene):
-            if glb_node.skin_index is None:
+        models: dict[int, SkinnedModel3D] = {}
+        for node in self._walk_scene(glb_scene):
+            index = node.skin_index
+            if index is None:
                 continue
-
-            owner_node = by_gltf_index.get(
-                glb_node.gltf_index,
-            )
-
-            if owner_node is None:
-                raise ValueError(
-                    f"GLB node {glb_node.name!r} has a skin, but its "
-                    f"runtime node was not instantiated."
-                )
-
-            meshes = self._skinned_meshs_of(
-                owner_node,
-            )
-
-            if not meshes:
-                raise ValueError(
-                    f"GLB node {glb_node.name!r} has a skin, but no "
-                    f"runtime SkinnedMesh3D was created for it."
-                )
-
-            model = model_cache.get(
-                glb_node.skin_index,
-            )
-
+            model = models.get(index)
             if model is None:
-                skin = self._create_skin(
-                    glb_node=glb_node,
-                    by_gltf_index=by_gltf_index,
-                )
-
-                model = SkinnedModel3D(
-                    name=skin.name,
-                    skin=skin,
-                )
+                indices = classification.skin_node_indices_by_skin[index]
+                skin = self._create_skin(glb_scene, self.skins[index], indices)
+                model = SkinnedModel3D(name=skin.name, skin=skin)
                 root.add_child(model)
+                models[index] = model
+                for bone, key in enumerate(skin.skeleton.bone_indices):
+                    bone_bindings.setdefault(key, []).append((model, bone))
 
-                model_cache[glb_node.skin_index] = model
-
-                for bone_index, bone_gltf_index in enumerate(
-                    model.skin.skeleton.bone_indices,
-                ):
-                    bone_bindings.setdefault(
-                        bone_gltf_index,
-                        [],
-                    ).append(
-                        (
-                            model,
-                            bone_index,
-                        )
+            # A multi-primitive node puts its own pieces first. Any later
+            # children are independent glTF nodes with their own bindings.
+            owner = by_gltf_index[node.gltf_index]
+            count = len(node.primitives)
+            parts = [owner] if count == 1 else owner.children[:count]
+            if not count or len(parts) != count:
+                raise ValueError(f"No skinned geometry on {node.name!r}.")
+            for part in parts:
+                if not isinstance(part, SkinnedMesh3D):
+                    raise TypeError(f"Expected a skin on {node.name!r}.")
+                if not part.geometry.has_skin:
+                    raise ValueError(
+                        f"Skinned mesh {node.name!r} requires JOINTS_0 "
+                        "and WEIGHTS_0."
                     )
-
-            for mesh in meshes:
-                model.attach_skinned_mesh(
-                    mesh,
-                )
+                model.attach_skinned_mesh(part)
 
     def _create_skin(
-        self,
-        *,
-        glb_node: GlbNode,
-        by_gltf_index: dict[int, Node3D],
+        self, scene: GlbScene, skin: GlbSkin, indices: set[int]
     ) -> Skin:
-        if glb_node.skin_index is None:
-            raise ValueError(
-                f"GLB node {glb_node.name!r} has no skin index."
-            )
-
-        if glb_node.skin_index < 0 or glb_node.skin_index >= len(self.skins):
-            raise ValueError(
-                f"GLB node {glb_node.name!r} references invalid skin index "
-                f"{glb_node.skin_index!r}."
-            )
-
-        glb_skin = self.skins[glb_node.skin_index]
-
-        animated_targets = (
-            {
-                channel.target
-                for clip in self.animations.clips.values()
-                for channel in clip.channels
-                if isinstance(channel.target, int)
-            }
-            if self.animations is not None
-            else set()
-        )
-
-        skeleton_indices: set[int] = set()
-
-        def add_ancestors(
-            node: GlbNode,
-        ) -> None:
-            current: GlbNode | None = node
-
-            while current is not None:
-                skeleton_indices.add(
-                    current.gltf_index,
-                )
-                current = current.parent
-
-        for joint_gltf_index in glb_skin.joint_indices:
-            joint_node = self.nodes_by_index.get(
-                joint_gltf_index,
-            )
-
-            if joint_node is None:
-                raise ValueError(
-                    f"GLB skin {glb_skin.name!r} used by node "
-                    f"{glb_node.name!r} references joint node index "
-                    f"{joint_gltf_index}, but that node was not loaded."
-                )
-
-            add_ancestors(
-                joint_node,
-            )
-
-        for animated_gltf_index in animated_targets:
-            animated_node = self.nodes_by_index.get(
-                animated_gltf_index,
-            )
-
-            if animated_node is None:
-                continue
-
-            current: GlbNode | None = animated_node
-
-            while current is not None:
-                if current.gltf_index in skeleton_indices:
-                    add_ancestors(
-                        animated_node,
-                    )
-                    break
-
-                current = current.parent
-
-        ordered_bone_indices: list[int] = []
-
-        def walk(
-            node: GlbNode,
-        ) -> None:
-            if node.gltf_index in skeleton_indices:
-                ordered_bone_indices.append(
-                    node.gltf_index,
-                )
-
-            for child in node.children:
-                walk(
-                    child,
-                )
-
-        for scene in self.scenes:
-            for scene_root in scene.roots:
-                walk(
-                    scene_root,
-                )
-
-        bone_lookup = {
-            gltf_index: bone_index
-            for bone_index, gltf_index in enumerate(
-                ordered_bone_indices,
-            )
-        }
-
-        bone_names: list[str] = []
-        parent_bone_indices: list[int] = []
-        bone_local_transforms: list[Transform] = []
-
-        for bone_gltf_index in ordered_bone_indices:
-            bone_node = self.nodes_by_index.get(
-                bone_gltf_index,
-            )
-
-            if bone_node is None:
-                raise ValueError(
-                    f"Skin {glb_skin.name!r} references skeleton bone node index "
-                    f"{bone_gltf_index}, but that node was not loaded."
-                )
-
-            bone_names.append(
-                bone_node.name,
-            )
-
-            bone_local_transforms.append(
-                bone_node.transform.copy(),
-            )
-
-            parent = bone_node.parent
-
-            if parent is None:
-                parent_bone_indices.append(
-                    -1,
-                )
-            else:
-                parent_bone_indices.append(
-                    bone_lookup.get(
-                        parent.gltf_index,
-                        -1,
-                    )
-                )
-
-        joint_names: list[str] = []
-        joint_bone_indices: list[int] = []
-
-        for joint_gltf_index in glb_skin.joint_indices:
-            joint_node = self.nodes_by_index.get(
-                joint_gltf_index,
-            )
-
-            if joint_node is None:
-                raise ValueError(
-                    f"GLB skin {glb_skin.name!r} references joint node index "
-                    f"{joint_gltf_index}, but that node was not loaded."
-                )
-
-            joint_names.append(
-                joint_node.name,
-            )
-
-            joint_bone_index = bone_lookup.get(
-                joint_gltf_index,
-            )
-
-            if joint_bone_index is None:
-                raise ValueError(
-                    f"GLB skin {glb_skin.name!r} joint node index "
-                    f"{joint_gltf_index} was not included in the skeleton graph."
-                )
-
-            joint_bone_indices.append(
-                joint_bone_index,
-            )
-
-        skeleton = Skeleton(
-            name=f"{glb_skin.name}.Skeleton",
-            bone_names=tuple(
-                bone_names,
-            ),
-            bone_indices=tuple(
-                ordered_bone_indices,
-            ),
-            parent_bone_indices=np.asarray(
-                parent_bone_indices,
-                dtype=np.int32,
-            ),
-            bone_local_transforms=tuple(
-                bone_local_transforms,
-            ),
-        )
-
-        return Skin(
-            name=glb_skin.name,
-            skeleton=skeleton,
-            joint_names=tuple(
-                joint_names,
-            ),
-            joint_indices=glb_skin.joint_indices,
-            joint_bone_indices=np.asarray(
-                joint_bone_indices,
-                dtype=np.int32,
-            ),
-            inverse_bind_matrices=glb_skin.inverse_bind_matrices,
-        )
-
-    def _classify_nodes(
-        self,
-        glb_scene: GlbScene,
-    ) -> GlbNodeClassification:
-        classification = GlbNodeClassification()
-
-        animated_targets = (
-            {
-                channel.target
-                for clip in self.animations.clips.values()
-                for channel in clip.channels
-                if isinstance(channel.target, int)
-            }
-            if self.animations is not None
-            else set()
-        )
-
-        classification.animated_targets = animated_targets
-
-        for glb_node in self._walk_scene(glb_scene):
-            if glb_node.is_renderable:
-                classification.runtime_indices.add(
-                    glb_node.gltf_index,
-                )
-
-            if glb_node.skin_index is not None:
-                classification.skin_owner_indices.add(
-                    glb_node.gltf_index,
-                )
-                classification.runtime_indices.add(
-                    glb_node.gltf_index,
-                )
-
-        for glb_node in self._walk_scene(glb_scene):
-            if glb_node.skin_index is None:
-                continue
-
-            if glb_node.skin_index < 0 or glb_node.skin_index >= len(self.skins):
-                raise ValueError(
-                    f"GLB node {glb_node.name!r} references invalid skin index "
-                    f"{glb_node.skin_index!r}."
-                )
-
-            glb_skin = self.skins[glb_node.skin_index]
-            skin_indices = classification.skin_node_indices_by_skin.setdefault(
-                glb_node.skin_index,
-                set(),
-            )
-
-            def add_ancestors(
-                node: GlbNode,
-            ) -> None:
-                current: GlbNode | None = node
-
-                while current is not None:
-                    skin_indices.add(
-                        current.gltf_index,
-                    )
-                    current = current.parent
-
-            for joint_gltf_index in glb_skin.joint_indices:
-                joint_node = self.nodes_by_index.get(
-                    joint_gltf_index,
-                )
-
-                if joint_node is None:
-                    raise ValueError(
-                        f"GLB skin {glb_skin.name!r} used by node "
-                        f"{glb_node.name!r} references joint node index "
-                        f"{joint_gltf_index}, but that node was not loaded."
-                    )
-
-                add_ancestors(
-                    joint_node,
-                )
-
-            for animated_gltf_index in animated_targets:
-                animated_node = self.nodes_by_index.get(
-                    animated_gltf_index,
-                )
-
-                if animated_node is None:
-                    continue
-
-                current: GlbNode | None = animated_node
-
-                while current is not None:
-                    if current.gltf_index in skin_indices:
-                        add_ancestors(
-                            animated_node,
-                        )
-                        break
-
-                    current = current.parent
-
-        all_skin_node_indices: set[int] = set()
-
-        for skin_indices in classification.skin_node_indices_by_skin.values():
-            all_skin_node_indices.update(
-                skin_indices,
-            )
-
-        classification.skin_only_indices = (
-            all_skin_node_indices
-            - classification.runtime_indices
-        )
-
-        classification.animated_skin_targets = (
-            animated_targets
-            & all_skin_node_indices
-        )
-
-        classification.animated_scene_targets = (
-            animated_targets
-            - all_skin_node_indices
-        )
-
-        return classification
-
-    def _skinned_meshs_of(
-        self,
-        node: Node3D,
-    ) -> list[SkinnedMesh3D]:
-        if node.is_skinned_mesh:
-            return [
-                cast(SkinnedMesh3D, node),
-            ]
-
-        return [
-            cast(SkinnedMesh3D, child)
-            for child in node.children
-            if child.is_skinned_mesh
+        # Bone transforms are parent first. The GPU palette always follows
+        # the original skin.joints order, including noncontiguous indices.
+        bones = [
+            node
+            for node in self._walk_scene(scene)
+            if node.gltf_index in indices
         ]
+        lookup = {node.gltf_index: i for i, node in enumerate(bones)}
+        parents = [
+            -1 if bone.parent is None else lookup[bone.parent.gltf_index]
+            for bone in bones
+        ]
+        skeleton = Skeleton(
+            name=f"{skin.name}.Skeleton",
+            bone_names=tuple(bone.name for bone in bones),
+            bone_indices=tuple(lookup),
+            parent_bone_indices=np.asarray(parents, dtype=np.int32),
+            bone_local_transforms=tuple(b.transform.copy() for b in bones),
+        )
+        joints = [lookup[i] for i in skin.joint_indices]
+        return Skin(
+            name=skin.name,
+            skeleton=skeleton,
+            joint_names=tuple(bones[i].name for i in joints),
+            joint_indices=skin.joint_indices,
+            joint_bone_indices=np.asarray(joints, dtype=np.int32),
+            inverse_bind_matrices=skin.inverse_bind_matrices,
+        )
+
+    def _classify_nodes(self, glb_scene: GlbScene) -> GlbNodeClassification:
+        result = GlbNodeClassification()
+        result.animated_targets = self._animated_targets()
+        nodes: dict[int, GlbNode] = {}
+        for node in self._walk_scene(glb_scene):
+            index = node.gltf_index
+            if index in nodes:
+                raise ValueError(f"Repeated or cyclic glTF node {index}.")
+            parent = node.parent
+            if parent is not None and parent.gltf_index not in nodes:
+                raise ValueError(f"Invalid glTF parent on node {index}.")
+            nodes[index] = node
+            if node.is_renderable or node.is_skinned:
+                result.runtime_indices.add(index)
+            if node.is_skinned:
+                result.skin_owner_indices.add(index)
+
+        # A shared glTF subtree can be referenced in more than one scene.
+        # Follow each joint's ancestors only within the selected scene.
+        by_skin = result.skin_node_indices_by_skin
+        for node in nodes.values():
+            index = node.skin_index
+            if index is None or index in by_skin:
+                continue
+            if not 0 <= index < len(self.skins):
+                raise ValueError(
+                    f"GLB node {node.name!r} references invalid skin "
+                    f"index {index!r}."
+                )
+            skin = self.skins[index]
+            indices = by_skin[index] = set()
+            for joint in skin.joint_indices:
+                parent = nodes.get(joint)
+                if parent is None:
+                    raise ValueError(
+                        f"Skin {skin.name!r} joint {joint} is outside "
+                        f"scene {glb_scene.name!r}."
+                    )
+                while parent is not None and parent.gltf_index not in indices:
+                    indices.add(parent.gltf_index)
+                    parent = parent.parent
+
+        bones: set[int] = set().union(*by_skin.values())
+        result.animated_skin_targets = result.animated_targets & bones
+        result.animated_scene_targets = result.animated_targets - bones
+        # Keep ancestors that also transform ordinary scene content. A rigid
+        # flashlight parented to a hand needs the entire chain to the wrist.
+        for index, node in nodes.items():
+            if (node.is_renderable and not node.is_skinned) or (
+                index in result.animated_scene_targets
+            ):
+                parent = node.parent
+                while parent is not None:
+                    result.runtime_indices.add(parent.gltf_index)
+                    parent = parent.parent
+        result.skin_only_indices = bones - result.runtime_indices
+        return result
 
     # =================================== #
     # Lookup

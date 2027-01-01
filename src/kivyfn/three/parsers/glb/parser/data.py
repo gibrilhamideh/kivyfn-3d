@@ -70,17 +70,22 @@ class GlbMeshData:
 class GlbMorphTargetData:
     raw: Any
 
+    def _index(self, name: str) -> int | None:
+        if isinstance(self.raw, dict):
+            return self.raw.get(name)
+        return getattr(self.raw, name, None)
+
     @property
     def position_index(self) -> int | None:
-        return getattr(self.raw, "POSITION", None)
+        return self._index("POSITION")
 
     @property
     def normal_index(self) -> int | None:
-        return getattr(self.raw, "NORMAL", None)
+        return self._index("NORMAL")
 
     @property
     def tangent_index(self) -> int | None:
-        return getattr(self.raw, "TANGENT", None)
+        return self._index("TANGENT")
 
 
 @dataclass(slots=True)
@@ -133,7 +138,8 @@ class GlbPrimitiveData:
 
     @property
     def mode(self) -> int:
-        return int(getattr(self.raw, "mode", 4) or 4)
+        mode = getattr(self.raw, "mode", None)
+        return 4 if mode is None else int(mode)
 
     @property
     def targets(self) -> list[Any]:

@@ -65,6 +65,59 @@ for tile in terrain.geometries():
     scene.root.add_child(Object3D(tile, material, tags={"world"}))
 ```
 
+## Optional chunk level of detail
+
+`terrain.subdivided()` returns a new grid with half the cell spacing. The
+midpoint of each original diagonal keeps the surface on its two planes.
+Subdivision alone adds no relief. To add detail, combine the new heights
+with an offset field, then create one new `Terrain3D` for both the meshes
+and the collider. Halving the spacing quadruples the cell count.
+
+Use `terrain.chunks()` for explicit control over tile size and draw detail.
+The example below builds the meshes once. Call `update_ground(camera.position)`
+after moving the camera.
+
+```python
+tiles = []
+for chunk in terrain.chunks(64, lod_distances=(16, 48), hysteresis=2):
+    nodes = []
+    for i, mesh in enumerate(chunk.levels):
+        node = Object3D(mesh, material, tags={"world"})
+        node.visible = i == 0
+        scene.root.add_child(node)
+        nodes.append(node)
+    tiles.append((chunk, nodes))
+
+active = [None] * len(tiles)
+
+
+def update_ground(eye):
+    for i, (chunk, nodes) in enumerate(tiles):
+        level = chunk.level_at(eye.x, eye.z, previous=active[i])
+        if level != active[i]:
+            for j, node in enumerate(nodes):
+                node.visible = j == level
+            active[i] = level
+```
+
+- `chunk_cells` is an integer from 1 to 104 along each axis. Clipped
+  edge chunks retain their actual extent. With no distances each
+  `TerrainChunk` has just its full mesh.
+- Each positive, increasing distance doubles the interior sampling step.
+  The example uses steps 1, 2 and 4. The largest step must fit the nominal
+  chunk size. The boundary keeps every sample, including its normal and
+  global UV, even beside another level. Narrow tiles can save little work.
+- Distance is horizontal to the closest point of the chunk rectangle.
+  Passing the previous index delays an outward switch by `hysteresis`
+  world units. Approaching the tile restores detail at the stated cut.
+- Selection is per viewer. Levels remain resident and add memory cost.
+  The engine does no automatic streaming. Each active tile costs a draw
+  per material pass. Reuse the nodes and measure on your target devices.
+- Only level zero follows every collision triangle. Keep the first cut
+  beyond the camera offset and interaction range, or explicitly choose
+  zero for tiles near other actors. A coarse interior can change visibly
+  on rugged terrain. The collider never switches with the camera.
+
 ## Collision and motion
 
 `TerrainCollider(terrain)` is a stationary, two-sided surface with an open

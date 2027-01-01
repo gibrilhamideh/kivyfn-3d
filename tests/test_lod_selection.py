@@ -69,6 +69,82 @@ class LODSelectionTests(unittest.TestCase):
             self.assertEqual(rows.dtype, np.intp)
             np.testing.assert_array_equal(rows, wanted)
 
+    def faded(self, selected=None, bias=1.0, height=None):
+        clip = perspective() if height is None else np.diag([1, height, 1, 1])
+        bounds = InstanceBounds(self.data.matrices, self.low, self.high)
+        levels, fades, visible = self.selector.select_faded(
+            self.data, selected, [clip], bounds, bias
+        )
+        self.assertEqual(len(levels), len(visible))
+        for rows, weights in zip(levels, fades, strict=True):
+            self.assertEqual(weights.dtype, np.float32)
+            self.assertEqual(weights.shape, rows.shape)
+        return levels, fades, visible
+
+    def test_fade_endpoints_and_reversing_without_history(self):
+        self.place(0)
+        self.selector = LODSelector((0.5, 0), 0.3, fade_width=0.25)
+        for height in (0.375, 0.4375, 0.5, 0.5625, 0.625, 0.4375, 0.375):
+            levels, fades, visible = self.faded(height=height)
+            self.assertEqual(visible, (1, 0) if height >= 0.5 else (0, 1))
+            if height in (0.375, 0.625):
+                expected = ([0], []) if height == 0.625 else ([], [0])
+                self.check(levels, *expected)
+                np.testing.assert_array_equal(np.concatenate(fades), [0])
+            else:
+                self.check(levels, [0], [0])
+                weight = (height - 0.375) * 4
+                np.testing.assert_array_equal(fades, [[weight], [-weight]])
+
+    def test_faded_streams_preserve_order_and_count_primary_once(self):
+        self.place(-4, -2, -8, -20, -1, -3)
+        self.selector = LODSelector((0.5, 0.25, 0), 0.1, 0.2)
+        selected = np.array([5, 0, 2, 4, 2, 1])
+        levels, fades, visible = self.faded(selected)
+        self.check(levels, [1, 4], [0, 1, 5], [0, 2])
+        self.assertEqual(visible, (2, 2, 1))
+        np.testing.assert_array_equal(selected, [5, 0, 2, 4, 2, 1])
+        np.testing.assert_array_equal(fades[0], [0.5, 0])
+        np.testing.assert_array_equal(fades[1], [0.5, -0.5, 0])
+        np.testing.assert_array_equal(fades[2], [-0.5, 0])
+        levels, fades, visible = self.faded(selected, bias=2.0)
+        self.check(levels, [0, 1, 4, 5], [0, 2], [2])
+        self.assertEqual(visible, (4, 1, 0))
+        np.testing.assert_array_equal(fades[1], [-0.5, 0.5])
+
+    def test_close_thresholds_never_draw_three_meshes(self):
+        self.place(0)
+        self.selector = LODSelector((0.5, 0.4375, 0), 0.0, 0.8)
+        for height in (0.5, 0.484375, 0.46875, 0.453125, 0.4375):
+            levels, fades, visible = self.faded(height=height)
+            self.assertEqual(sum(visible), 1)
+            if height == 0.46875:
+                self.check(levels, [], [0], [])
+                np.testing.assert_array_equal(fades[1], [0])
+            elif height > 0.46875:
+                self.check(levels, [0], [0], [])
+            else:
+                self.check(levels, [], [0], [0])
+        for height, expected in ((0.9, (1, 0, 0)), (0.1, (0, 0, 1))):
+            levels, fades, visible = self.faded(height=height)
+            self.assertEqual(visible, expected)
+            self.assertEqual(tuple(map(len, levels)), expected)
+            np.testing.assert_array_equal(np.concatenate(fades), [0])
+
+    def test_empty_culled_and_disabled_fades(self):
+        self.selector = LODSelector((0.5, 0), 0, 0.2)
+        self.check(self.faded()[0], [], [])
+        self.place(-2)
+        levels, _, visible = self.faded(np.array([], dtype=np.intp))
+        self.check(levels, [], [])
+        self.assertEqual(visible, (0, 0))
+        self.selector = LODSelector((0.5, 0), 0.2)
+        for height in (0.6, 0.45):
+            levels, fades, visible = self.faded(height=height)
+            self.check(levels, [0], [])
+            self.assertEqual(visible, (1, 0))
+            np.testing.assert_array_equal(fades[0], [0])
+
     def test_threshold_ties_bias_and_sorted_selection(self):
         self.place(-2, -4, -8, -16, -3, -5)
         self.check(self.planar(), [0], [1, 4], [2, 5], [3])

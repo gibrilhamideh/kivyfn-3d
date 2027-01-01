@@ -26,10 +26,14 @@ class GlbParser:
         *,
         flip_v: bool = False,
         flip_winding: bool = False,
+        embedded_only: bool = False,
+        reload_textures: bool = False,
     ) -> GlbBlueprint:
         options = GlbOptions(
             flip_v=flip_v,
             flip_winding=flip_winding,
+            embedded_only=embedded_only,
+            reload_textures=reload_textures,
         )
 
         context = GlbLoader().load(
@@ -83,21 +87,28 @@ class GlbParser:
             accessor=accessor,
         )
 
-        scenes.load()
-        scenes.finalize()
+        try:
+            scenes.load()
+            scenes.finalize()
 
-        context.blueprint.skins = skins.load()
+            context.blueprint.skins = skins.load()
 
-        for skin in context.blueprint.skins:
-            context.blueprint.joint_indices.update(
-                skin.joint_indices,
-            )
+            for skin in context.blueprint.skins:
+                context.blueprint.joint_indices.update(
+                    skin.joint_indices,
+                )
 
-        skins.validate()
+            skins.validate()
 
-        context.blueprint.animations = animations.load()
+            context.blueprint.animations = animations.load()
+        except Exception:
+            for texture in context.image_texture_cache.values():
+                texture.delete()
+            raise
 
-        return context.blueprint
+        blueprint = context.blueprint
+        blueprint.textures = tuple(context.image_texture_cache.values())
+        return blueprint
 
 
 __all__ = (

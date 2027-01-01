@@ -180,6 +180,33 @@ class CharacterController3D:
             depth, normal = pair
             body.center += Vector3(*normal) * depth
 
+    def try_restore(self, center: Vector3) -> bool:
+        """Teleport to a checkpoint only if still clear and grounded.
+
+        Checks the destination, not the route. The caller owns velocity.
+        """
+        body = self.collider
+        target = Vector3(*vector(center))
+        probe = CapsuleCollider(target, body.radius, body.height)
+        filters = dict(
+            layer_mask=self.layer_mask, include_triggers=False, ignore=body
+        )
+        epsilon = 32 * ulp(max(body.radius, *map(abs, probe.center)))
+        pair = self.world._deepest(probe, **filters)
+        if pair is not None and pair[0] > epsilon:
+            return False
+        floor = self.world._cast(
+            probe, _DOWN, self._skin + epsilon, self._support, **filters
+        )
+        if floor is None:
+            return False
+        body.center = probe.center
+        self.is_grounded = True
+        self.stuck = False
+        self._ledge = None
+        self.contacts = ()
+        return True
+
     def move(self, displacement: Vector3) -> Vector3:
         """Apply a displacement and return actual travel including recovery."""
         motion = Vector3(*vector(displacement))

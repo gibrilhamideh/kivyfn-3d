@@ -12,6 +12,7 @@ from kivy.graphics.opengl import (
     GL_CURRENT_PROGRAM,
     GL_FALSE,
     glDisableVertexAttribArray,
+    glEnableVertexAttribArray,
     glGetAttribLocation,
     glGetUniformLocation,
     glUniformMatrix4fv,
@@ -79,16 +80,19 @@ class BindUniform(ChangeState):
 class UniformLocations:
     """Cache raw GL locations for one stage, including inactive uniforms."""
 
-    def __init__(self, shader) -> None:
+    def __init__(self, shader, *, skinning: bool = False) -> None:
         self._shader = shader
         self._key = None
         self._locations: dict[str, int] = {}
+        self._skinning = skinning
+        self._skin_slots: tuple[int, ...] = ()
         self._rows: tuple[int, ...] | None = None
         self._context = get_context()
         self._context.add_reload_observer(self.clear, before=True)
 
     def clear(self, *_: Any) -> None:
         self._key = self._rows = None
+        self._skin_slots = ()
         self._locations.clear()
 
     def close(self) -> None:
@@ -102,11 +106,10 @@ class UniformLocations:
             self.clear()
             self._key = key
 
-    def disable_instance_rows(self, *_) -> None:
-        # Only private instance VAOs supply these attributes. A previous
-        # Kivy draw (e.g. FXAA) can leave arrays enabled after deleting
-        # their VBOs. Drivers may still fetch them on ordinary mesh draws
-        # even though the shader reads model_mat when kfn_instanced is 0.
+    def disable_optional_arrays(self, *_) -> None:
+        # Kivy can leave arrays enabled across stages, even after their
+        # VBOs are deleted. A rigid draw can fetch stale joint data despite
+        # use_skinning=0. Reset once per pass, before Mesh binds its format.
         program = GL.get_int(GL_CURRENT_PROGRAM)
         if not program:
             return
@@ -115,10 +118,23 @@ class UniformLocations:
             self._rows = tuple(
                 glGetAttribLocation(program, f"kfn_row{i}".encode())
                 for i in range(3)
-            )
+            ) + (glGetAttribLocation(program, b"kfn_fade"),)
+            if self._skinning:
+                self._skin_slots = tuple(
+                    slot for name in (b"v_joints", b"v_weights")
+                    if (slot := glGetAttribLocation(program, name)) >= 0
+                )
         for row in self._rows:
             if row >= 0:
                 glDisableVertexAttribArray(row)
+        for slot in self._skin_slots:
+            glDisableVertexAttribArray(slot)
+
+    def enable_skin_arrays(self) -> None:
+        # Repeated draws of the same Mesh reuse Kivy's vertex format.
+        # Restore both arrays even if Kivy skips its format binding.
+        for slot in self._skin_slots:
+            glEnableVertexAttribArray(slot)
 
     def get(self, program: int, name: str) -> int:
         self._select(program)
@@ -181,6 +197,8 @@ class BindMatrix4ArrayCallback(Callback):
         if location < 0:
             return
 
+        if self.locations is not None:
+            self.locations.enable_skin_arrays()
         glUniformMatrix4fv(
             location,
             self.count,
@@ -432,12 +450,14 @@ class BindMaterial(InstructionGroup):
         material: Material,
         disabled_flags: tuple[str, ...] = (),
         mask_only: bool = False,
+        wind_mask: bool | None = None,
     ) -> None:
         super().__init__()
 
         self.material = material
         self._disabled_flags = disabled_flags
         self._mask_only = mask_only
+        self.wind_mask = wind_mask
         self.uniforms: dict[str, BindUniform] = {}
 
         self.sync(
@@ -475,6 +495,15 @@ class BindMaterial(InstructionGroup):
             }
             for name in self._disabled_flags:
                 wanted[name] = 0
+
+        if self.wind_mask is not None:
+            # RGB attributes supply a default alpha of one in GL. Only an
+            # authored fourth component may drive displacement.
+            response = [0.0, 0.0]
+            if self.wind_mask:
+                mat = self.material
+                response = [float(mat.wind_strength), float(mat.bend_strength)]
+            wanted["wind_response"] = response
 
         for name in list(self.uniforms):
             if name not in wanted:

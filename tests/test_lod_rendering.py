@@ -108,6 +108,18 @@ class LodRenderingTests(unittest.TestCase):
         self.assertEqual(glGetError(), 0)
         return self.renderer.get_stats("main")
 
+    def test_live_bias_with_stationary_camera(self):
+        self.group.add_instance()
+        self.assertEqual(self.draw().lod_instances, (1, 0, 0))
+        self.group.lod_bias = 0.5
+        self.assertEqual(self.draw().lod_instances, (0, 1, 0))
+        for invalid in (0, -1, float("nan")):
+            with self.assertRaises(ValueError):
+                self.group.lod_bias = invalid
+        self.assertEqual(self.group.lod_bias, 0.5)
+        self.group.lod_bias = 1.0
+        self.assertEqual(self.draw().lod_instances, (1, 0, 0))
+
     def test_multipart_hysteresis_and_independent_shadow_bias(self):
         light = Camera(projection="orthographic", ortho_size=5)
         shadow = self.stage("shadow", light)

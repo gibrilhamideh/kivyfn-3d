@@ -6,6 +6,7 @@ from collections import defaultdict
 from typing import NoReturn
 
 from kivyfn.three.assets.object3d import Object3D
+from kivyfn.three.graph.node import Node3D
 from kivyfn.three.render.stage import RenderStage
 
 
@@ -384,7 +385,7 @@ class RenderMembershipRegistry:
         self._by_object: dict[int, set[str]] = {}
         self._by_stage: dict[str, set[int]] = {}
 
-    def stages_of(self, object3d: Object3D) -> set[str]:
+    def stages_of(self, object3d: Node3D) -> set[str]:
         return set(self._by_object.get(id(object3d), set()))
 
     def memberships_of(self, stage_name: str) -> set[int]:
@@ -392,7 +393,7 @@ class RenderMembershipRegistry:
 
     def register(
         self,
-        object3d: Object3D,
+        object3d: Node3D,
         stage_name: str,
     ) -> None:
         object_id = id(object3d)
@@ -402,7 +403,7 @@ class RenderMembershipRegistry:
 
     def unregister(
         self,
-        object3d: Object3D,
+        object3d: Node3D,
         stage_name: str,
     ) -> None:
         object_id = id(object3d)
@@ -419,7 +420,7 @@ class RenderMembershipRegistry:
             if not objects:
                 self._by_stage.pop(stage_name, None)
 
-    def clear(self, object3d: Object3D) -> set[str]:
+    def clear(self, object3d: Node3D) -> set[str]:
         old_stages = self.stages_of(object3d)
 
         for stage_name in old_stages:

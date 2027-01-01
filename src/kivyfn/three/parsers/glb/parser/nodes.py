@@ -9,7 +9,6 @@ from kivyfn.three.math.quaternion import Quaternion
 from kivyfn.three.math.transform import Transform
 from kivyfn.three.math.vector import Vector3
 from kivyfn.three.parsers.glb.node import GlbNode
-from kivyfn.three.parsers.glb.primitive import GlbPrimitive
 from kivyfn.three.parsers.glb.parser.accessors import GlbAccessor
 from kivyfn.three.parsers.glb.parser.context import GlbContext
 from kivyfn.three.parsers.glb.parser.data import (
@@ -20,6 +19,7 @@ from kivyfn.three.parsers.glb.parser.data import (
 from kivyfn.three.parsers.glb.parser.geometry import GlbGeometry
 from kivyfn.three.parsers.glb.parser.materials import GlbMaterials
 from kivyfn.three.parsers.glb.parser.registry import GlbRegistry
+from kivyfn.three.parsers.glb.primitive import GlbPrimitive
 
 
 class GlbNodes:
@@ -61,39 +61,29 @@ class GlbNodes:
 
         self.registry.register(node)
 
-        for primitive_index, primitive in enumerate(
-            self.primitives(data),
-        ):
-            primitive_name = name
-
-            if len(self.primitives(data)) > 1:
-                primitive_name = self.registry.unique(
-                    f"{name}.{primitive_index:03d}",
-                )
-
-            geometry = self.geometry.load(
-                primitive,
-            )
-
-            if geometry is None:
+        primitives = self.primitives(data)
+        for i, primitive in enumerate(primitives):
+            parts = self.geometry.load_parts(primitive)
+            if not parts:
                 continue
-
-            geometry.name = primitive_name
-
+            base = name
+            if len(primitives) > 1:
+                base = self.registry.unique(f"{name}.{i:03d}")
             material = self.materials.load(
-                primitive=primitive,
-                fallback_name=primitive_name,
+                primitive=primitive, fallback_name=base
             )
-
-            node.primitives.append(
-                GlbPrimitive(
-                    name=primitive_name,
-                    geometry=geometry,
-                    material=material,
-                    material_index=primitive.material_index,
-                    extras=primitive.extras.copy(),
+            for j, geometry in enumerate(parts):
+                label = base if len(parts) == 1 else f"{base}.part{j:03d}"
+                geometry.name = label
+                node.primitives.append(
+                    GlbPrimitive(
+                        name=label,
+                        geometry=geometry,
+                        material=material,
+                        material_index=primitive.material_index,
+                        extras=primitive.extras.copy(),
+                    )
                 )
-            )
 
         for child_index in data.children:
             child = self.cached(child_index)

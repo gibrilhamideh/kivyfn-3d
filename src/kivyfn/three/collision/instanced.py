@@ -77,6 +77,8 @@ class InstanceCollider(Collider):
         for entry, index in self._candidates(origin, direction, rows):
             if entry > best:
                 break
+            if selection is not None and not selection.is_primary(index):
+                continue
             row = rows[index]
             inverse = np.linalg.inv(row[:, :3].astype(float))
             local = inverse @ (origin - row[:, 3])

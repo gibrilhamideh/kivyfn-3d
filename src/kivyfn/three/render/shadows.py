@@ -17,7 +17,9 @@ from kivyfn.three.math.vector import Vector3
 from kivyfn.three.paths import THREE_SHADER_PATH
 
 from .config import TEXTURE_SLOTS
-from .shader import Shader
+from .pbr import PBRShader
+from .skinning import SkinShader
+from .wind import copy_wind
 
 if TYPE_CHECKING:
     from kivyfn.three.scene.scene import Scene
@@ -30,13 +32,13 @@ _MARKER = "#pragma kivyfn directional_shadow"
 _FEATURE = "directional shadows"
 
 
-class _CasterShader(Shader):
+class _CasterShader(SkinShader):
     mask_only = True
 
-    def __init__(self):
+    def __init__(self, max_joints: int, wind: bool = False):
         name = "base_color_texture"
         self.texture_slots = {name: TEXTURE_SLOTS[name]}
-        super().__init__("caster", _PATH)
+        super().__init__("caster", _PATH, max_joints=max_joints, wind=wind)
 
 
 class DirectionalShadowMap:
@@ -91,14 +93,21 @@ class DirectionalShadowMap:
         if not all(map(isfinite, center)):
             raise ValueError("Shadow center must be finite.")
         source = receiver.program.fs
-        if receiver.environment is not None:
+        if (
+            receiver.environment is not None
+            or receiver.irradiance is not None
+            or receiver.lod_fade_active
+        ):
             source = receiver._fragment_source
         fragment = self.receiver_source(source)
         with graphics_setup(_FEATURE):
             slot = self._texture_slot()
             texture = self._allocate()
             try:
-                shader = _CasterShader()
+                lit = receiver.shader
+                joints = lit.max_joints if isinstance(lit, PBRShader) else 0
+                wind = isinstance(lit, PBRShader) and lit.wind
+                shader = _CasterShader(joints, wind)
                 textures = (
                     receiver.use_material
                     and receiver.use_textures
@@ -119,6 +128,8 @@ class DirectionalShadowMap:
                 if not stage.program.success:
                     raise RuntimeError("Cannot link the shadow shader.")
                 stage.target.shadow_pass = True
+                if wind:
+                    copy_wind(receiver, stage)
                 if textures:
                     stage.target.mask_slot = stage.texture_slots[
                         "base_color_texture"

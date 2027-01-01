@@ -200,6 +200,24 @@ class Quaternion:
 
         return self.conjugate() / length_squared
 
+    def rotate_vector(self, v: Vector3) -> Vector3:
+        """Rotate a vector without building a matrix or changing the input."""
+        norm = self.dot(self)
+        if norm == 0.0:
+            return v.copy()
+
+        # Expand q * (v, 0) * inverse(q), including non-unit inputs.
+        x, y, z, w = self.x, self.y, self.z, self.w
+        scale = 2.0 / norm
+        tx = (y * v.z - z * v.y) * scale
+        ty = (z * v.x - x * v.z) * scale
+        tz = (x * v.y - y * v.x) * scale
+        return Vector3(
+            v.x + w * tx + y * tz - z * ty,
+            v.y + w * ty + z * tx - x * tz,
+            v.z + w * tz + x * ty - y * tx,
+        )
+
     def slerp(
         self,
         other: Quaternion,

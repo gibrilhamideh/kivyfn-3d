@@ -10,7 +10,11 @@ from .terrain import TerrainCollider
 
 
 def _offset(value, extent):
-    return value - max(-extent, min(value, extent))
+    if value > extent:
+        return value - extent
+    if value < -extent:
+        return value + extent
+    return 0.0
 
 
 def penetration(mover, target):

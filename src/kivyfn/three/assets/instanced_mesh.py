@@ -82,6 +82,7 @@ class InstanceGroup:
         geometry: tuple[Geometry, ...],
         frustum_culling: bool,
         cell_size: float | None,
+        culling_margin: float,
         lod: LODGroup3D | None = None,
     ) -> None:
         if not isinstance(frustum_culling, bool):
@@ -94,13 +95,26 @@ class InstanceGroup:
             if not frustum_culling:
                 raise ValueError("cell_size requires frustum_culling=True.")
             cell_size = float(cell_size)
+        if isinstance(culling_margin, bool) or not isinstance(
+            culling_margin, Real
+        ):
+            raise TypeError("culling_margin must be a real number.")
+        if not isfinite(culling_margin) or culling_margin < 0:
+            raise ValueError("culling_margin must be finite and nonnegative.")
+        if culling_margin and not frustum_culling:
+            raise ValueError("culling_margin requires frustum_culling=True.")
 
         self._data = InstanceCollection(self._mark_instances_dirty)
         if frustum_culling or lod is not None:
             from kivyfn.three.render.culling import InstanceCulling
 
             self._culling = InstanceCulling(
-                self._data, geometry, cell_size, frustum_culling, lod
+                self._data,
+                geometry,
+                cell_size,
+                frustum_culling,
+                lod,
+                float(culling_margin),
             )
 
     @property
@@ -112,6 +126,11 @@ class InstanceGroup:
     def cell_size(self) -> float | None:
         """Optional grid spacing in group-local units."""
         return self._culling.cell_size if self._culling else None
+
+    @property
+    def culling_margin(self) -> float:
+        """Extra visibility distance in world units for displaced vertices."""
+        return self._culling.margin if self._culling else 0.0
 
     @property
     def instance_count(self) -> int:
@@ -172,6 +191,7 @@ class InstancedMesh3D(InstanceGroup, Object3D):
         *,
         frustum_culling: bool = False,
         cell_size: float | None = None,
+        culling_margin: float = 0.0,
         _model: InstancedModel3D | None = None,
         _lod_level: int | None = None,
         **kwargs,
@@ -182,7 +202,9 @@ class InstancedMesh3D(InstanceGroup, Object3D):
         if _model is None:
             validate_geometry(geometry)
             get_graphics_capabilities().require_instancing()
-            self._init_instances((geometry,), frustum_culling, cell_size)
+            self._init_instances(
+                (geometry,), frustum_culling, cell_size, culling_margin
+            )
         else:
             self._data = _model._data
             self._culling = _model._culling

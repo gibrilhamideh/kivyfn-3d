@@ -28,6 +28,7 @@ from kivyfn.three.graphics.gl.context import (
     BindTransform,
 )
 from kivyfn.three.math.matrix import Matrix3, Matrix4
+from kivyfn.three.render.skinning import SkinShader
 from kivyfn.three.render.stage import RenderStage
 from kivyfn.three.skinning.palette import SkinPalette
 from kivyfn.three.skinning.skinned_mesh import SkinnedMesh3D
@@ -343,6 +344,8 @@ class RenderInstanceManager:
 
 
 class RenderInstance(EventDispatcher):
+    _validated_joints = 0
+
     def __init__(
         self,
         *,
@@ -433,8 +436,20 @@ class RenderInstance(EventDispatcher):
             self.instanced.buffers.release()
         self.bind_geometry.use_tangents.sync(int(geometry.has_tangents))
         self.bind_geometry.use_colors.sync(int(geometry.has_colors))
+        wind_mask = self._wind_mask
+        if self._bind_material is not None and wind_mask is not None:
+            self._bind_material.wind_mask = wind_mask
+            self._bind_material.sync()
         self.rebuild()
         self.stage.ask_update()
+
+    @property
+    def _wind_mask(self) -> bool | None:
+        shader = self.stage.shader
+        if isinstance(shader, SkinShader) and shader.wind:
+            rgba = (b"v_color", 4, "float")
+            return self.geometry.has_colors and rgba in self.geometry.fmt
+        return None
 
     @property
     def bind_material(self) -> BindMaterial:
@@ -444,6 +459,7 @@ class RenderInstance(EventDispatcher):
                 material=self.material,
                 disabled_flags=self.stage.disabled_texture_flags,
                 mask_only=self.stage.shader.mask_only,
+                wind_mask=self._wind_mask,
             )
         return self._bind_material
 
@@ -538,10 +554,13 @@ class RenderInstance(EventDispatcher):
         *,
         skin_palette: SkinPalette,
     ) -> None:
-        self.bind_skin.sync(
-            data=skin_palette.bytes,
-            count=skin_palette.joint_count,
-        )
+        count = skin_palette.joint_count
+        if count and count != self._validated_joints:
+            shader = self.stage.shader
+            if isinstance(shader, SkinShader) and shader.max_joints:
+                shader.validate_skin(self.geometry, count)
+            self._validated_joints = count
+        self.bind_skin.sync(data=skin_palette.bytes, count=count)
 
     def sync_transform(
         self,

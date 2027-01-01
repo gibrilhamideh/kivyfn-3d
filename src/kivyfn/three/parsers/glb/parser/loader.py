@@ -25,6 +25,13 @@ class GlbLoader:
         path = Path(filename)
         gltf = GLTF2().load_binary(str(path))
 
+        if options.embedded_only:
+            for source in (*gltf.buffers, *gltf.images):
+                if source.uri and not source.uri.startswith("data:"):
+                    raise ValueError("Expected a GLB with embedded resources.")
+            if len(gltf.buffers) != 1:
+                raise ValueError("Expected a single embedded GLB buffer.")
+
         return GlbContext(
             gltf=gltf,
             filename=path,

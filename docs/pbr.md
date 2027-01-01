@@ -57,10 +57,55 @@ Meshes need positions and normals. Textured meshes need `v_uv`. A valid
 `v_tangent` with handedness in W and `has_tangents=True` enables normal
 mapping. Without tangents the shader falls back to the geometric normal.
 The same shader works with `InstancedMesh3D` when hardware instancing is
-available. Skinning, alpha blending, loose maps and HDR output are
-outside the scope of this shader.
+available. Alpha blending, loose maps and HDR output are outside the
+scope of this shader.
+
+## Skeletal meshes
+
+Choose a uniform palette size per stage. The default `max_joints=0` keeps
+the rigid shader. For a scene with several animated characters, use the
+largest joint count in a single skin. Meshes can reuse the same shader
+while moving independently. See [mixing bone poses](skeleton-pose.md) for
+an example of blending local transforms.
+
+```python
+shader = PBRShader(max_joints=model.skin.joint_count)
+main = scene.create_screen_stage("main", shader, camera=camera, tags={"world"})
+for mesh in model.skinned_meshes:
+    mesh.tag("world")
+    mesh.tag("shadow_caster")
+scene.root.add_child(model)
+```
+
+This example assumes an existing `SkinnedModel3D` with attached
+`SkinnedMesh3D` children. Each mesh uses four floating-point
+`v_joints` indices into its own skin and four nonnegative `v_weights`.
+All indices must be valid, including unused slots. The vertex shader
+normalizes the weights and preserves the input vertex if all are zero.
+It transforms normals by the inverse transpose of the blended linear
+transform and corrects tangent handedness on mirrored poses. An enabled
+directional shadow map uses the same pose, including on shadow-only meshes.
+Bounds, picking and collision shapes remain independent of GPU deformation.
+
+Each joint requires four vertex uniform vectors. The shader reserves 20
+additional vectors for transforms and flags. A device with 128 vectors
+can use up to 27 joints per mesh, or 26 with wind. Stage setup raises
+`GraphicsCapabilityError` if the requested capacity exceeds this budget.
+A malformed mesh or a palette larger than the configured capacity raises
+`ValueError` when the renderer first binds that palette.
+
+A skinned stage needs six vertex attributes, seven with vertex colors
+or wind. Enabling both uses the same seven slots.
+Sharing the stage with rigid instanced draws requires three more slots.
+Check `caps.supports_instancing` and compare `caps.max_vertex_attribs`
+with `shader.vertex_attributes + 3` before choosing instancing. Ordinary
+meshes can still use the skinned stage on an eight-slot device.
 
 ## Foliage and cutouts
+
+Enable [wind and contact](wind.md) with `PBRShader(wind=True)` to
+animate flexible parts of a plant in the camera and shadow passes.
+This uses the fourth vertex color component as the bend weight.
 
 For a leaf, supply an RGBA texture with transparent gaps. The same
 material can be shared by the levels of an instanced LOD group.
@@ -224,3 +269,83 @@ A missing unit, a texture limit or an upload failure raises
 active. On a context reload the stage reuploads its baked copy. If this
 fails it restores the analytic sky and logs a warning. Inspect
 `stage.environment` to see whether the map is still attached.
+
+## Baked diffuse light probes (7J.3)
+
+Use an `IrradianceVolume` to add local color reflected from nearby
+surfaces. A moving character, skinned mesh or instanced object samples
+the grid at its current world position. One volume can be active per PBR
+screen stage. The engine starts with this feature disabled.
+
+This example treats a sunlit orange floor tile as a diffuse reflector.
+For many tiles, supply one row per tile and its area in world units
+squared. Use linear RGB and sample outgoing radiance when baking.
+
+```python
+from math import pi
+
+from kivyfn.three import GraphicsCapabilityError, IrradianceVolume
+
+albedo = (0.6, 0.22, 0.08)
+incident = 2.0
+bounce = [channel * incident / pi for channel in albedo]
+volume = IrradianceVolume.bake(
+    positions=[(0, 0, 0)],
+    normals=[(0, 1, 0)],
+    radiance=[bounce],
+    areas=[4.0],
+    minimum=(-4, 0, -4),
+    maximum=(4, 4, 4),
+    resolution=(9, 5, 9),
+)
+try:
+    stage.set_irradiance(volume)
+except GraphicsCapabilityError as error:
+    print(error)
+```
+
+Compute incident irradiance from the light color, power, incidence
+cosine and source visibility. A patch with area A at distance r
+contributes its outgoing radiance times the two positive facing cosines
+and A / (A + πr²). Coincident samples contribute zero. This bounded
+approximation models one diffuse bounce. It assumes clear paths from
+patches to probes. Walls can leak light. For enclosed spaces, supply
+visibility-aware data from an external bake.
+
+### Import a grid
+
+`IrradianceVolume(values, minimum=lo, maximum=hi)` accepts linear RGB
+irradiance divided by π in the range 0 to 65504. The NumPy array shape
+is `(ny, nz, nx, 6, 3)`. Each probe stores light for six receiver normals
+in the order +X, −X, +Y, −Y, +Z, −Z. Bounds and `volume.resolution` use
+XYZ order. Both endpoints are included, with at least two probes per
+axis and up to 1,048,576 overall. Omit light already represented by the
+environment map or analytic sky to avoid counting it twice.
+
+### Runtime and limits
+
+- Bake once during loading. Work scales with patch count times probe
+  count. NumPy processes bounded chunks. Only the packed data and grid
+  metadata stay in the volume. No graphics context is needed to bake.
+- Attach on the graphics thread. Adjust `stage.irradiance_intensity`
+  with a finite nonnegative multiplier. The default is 1. A zero
+  multiplier retains the shader and texture. `stage.set_irradiance(None)`
+  removes both the sampling code and the texture binding. Enabling or
+  disabling relinks the shader. Replacing an active volume only uploads
+  a new atlas and updates uniforms.
+- One RGBA8 texture stores six tiles across and Y slices stacked
+  vertically. Its size is (6 × nx) by (ny × nz), or 24 bytes per probe
+  for each CPU and GPU copy before driver overhead. All RGB values share
+  a peak scale. A very bright patch can reduce precision elsewhere.
+- Six bilinear samples interpolate between adjacent Y slices and three
+  signed faces weighted by the squared components of the mapped normal.
+  The effect fades to zero over one grid cell outside the bounds.
+  Material occlusion attenuates the bounce. Fully metallic surfaces
+  receive no diffuse contribution. Direct light, emission, reflection
+  captures and shadow passes retain their existing paths.
+- The stage needs one free fragment sampler and an atlas that fits the
+  device. Attach higher-priority lighting first. A failed allocation or
+  shader link raises `GraphicsCapabilityError` and retains the previous
+  lighting. Context restoration reuploads the CPU copy. If that fails,
+  the stage drops the volume and logs a warning. Inspect
+  `stage.irradiance` for the active volume.

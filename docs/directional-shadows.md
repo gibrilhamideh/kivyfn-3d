@@ -68,8 +68,12 @@ The default caster tag is `shadow_caster`. Use `caster_tags` to choose
 another set. The caster uses `v_pos` geometry and model transforms,
 including rigid animated parts, static batches and instanced meshes.
 Instanced culling and LOD use the light view independently of the camera.
-Skinning and custom vertex displacement are outside this caster's scope.
-The pass operates independently of FXAA.
+A receiver using `PBRShader(max_joints=N)` with a positive joint count
+enables [skeletal deformation](pbr.md#skeletal-meshes) in the caster.
+Tag the skinned meshes that should cast shadows. Removing their screen
+tag while retaining the caster tag keeps their animated shadows visible
+in a first-person view. Custom vertex displacement remains outside the
+caster's scope. The pass operates independently of FXAA.
 
 For `Material(alpha_mode="mask")`, the caster uses the same cutoff and
 base color alpha as the PBR shader. If the receiver uses the base color

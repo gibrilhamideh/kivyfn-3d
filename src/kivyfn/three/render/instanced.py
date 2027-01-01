@@ -59,7 +59,8 @@ class TransformBuffer:
     def update(self, data: InstanceCollection | ViewRows) -> None:
         if data.revision == self.revision:
             return
-        rows = data.matrices
+        packed = getattr(data, "packed", None)
+        rows = data.matrices if packed is None else packed
         start, stop = data.dirty_range
         # A hidden stage can skip multiple commits. In that case the
         # latest range alone would leave older edits missing.
@@ -145,6 +146,12 @@ class InstancedDraw:
         self._key = None
         self._layout = None
         self._flag = -1
+        self.fade = bool(
+            source.lod_level is not None
+            and owner.fade_width
+            and stage.is_screen
+            and not stage.use_render_id
+        )
         self._enabled = False
         source._draws[stage] = self
         self.retry()
@@ -236,6 +243,8 @@ class InstancedDraw:
             offset += size * 4
 
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self.transforms.name)
+        fading = self.fade and self.stage.lod_fade_active
+        stride = 52 if fading else 48
         for row in range(3):
             name = f"kfn_row{row}".encode()
             location = gl.glGetAttribLocation(program, name)
@@ -243,8 +252,15 @@ class InstancedDraw:
                 raise ValueError(f"Missing instance attribute {name!r}.")
             gl.glEnableVertexAttribArray(location)
             gl.glVertexAttribPointer(
-                location, 4, gl.GL_FLOAT, False, 48, row * 16
+                location, 4, gl.GL_FLOAT, False, stride, row * 16
             )
+            self._vao.set_divisor(location, 1)
+        if fading:
+            location = gl.glGetAttribLocation(program, b"kfn_fade")
+            if location < 0:
+                raise ValueError("Missing LOD fade attribute.")
+            gl.glEnableVertexAttribArray(location)
+            gl.glVertexAttribPointer(location, 1, gl.GL_FLOAT, False, 52, 48)
             self._vao.set_divisor(location, 1)
         if geometry.index_count:
             gl.glBindBuffer(gl.GL_ELEMENT_ARRAY_BUFFER, index)
@@ -289,7 +305,8 @@ class InstancedDraw:
                     self._layout = self.buffers.names
                     self._key = key
                 self.transforms.update(data)
-                gl.glUniform1i(self._flag, 1)
+                fading = self.fade and self.stage.lod_fade_active
+                gl.glUniform1i(self._flag, 2 if fading else 1)
                 try:
                     if self.buffers.index_count:
                         self._vao.draw_elements(

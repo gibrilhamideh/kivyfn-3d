@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from kivyfn.three.animations.types import AnimationTargetProtocol
 from kivyfn.three.graph.node import Node3D
 from kivyfn.three.math.quaternion import Quaternion
 from kivyfn.three.math.vector import Vector3
@@ -104,7 +105,7 @@ class MultiBoneAnimationTarget:
 
     def __init__(
         self,
-        targets: tuple[BoneAnimationTarget, ...],
+        targets: tuple[AnimationTargetProtocol, ...],
     ) -> None:
         self.targets = targets
 

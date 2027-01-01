@@ -59,9 +59,15 @@ class CollisionWorld3D:
         self._order: dict[ShapeCollider, int] = {}
         self._next = 0
         self._candidates = 0
+        self._revision = 0
 
     def __len__(self) -> int:
         return len(self._order)
+
+    @property
+    def colliders(self) -> tuple[ShapeCollider, ...]:
+        """Snapshot registration order. Shapes themselves remain live."""
+        return tuple(self._order)
 
     @property
     def cell_size(self) -> float:
@@ -81,6 +87,7 @@ class CollisionWorld3D:
         self._order[collider] = self._next
         self._next += 1
         collider._world = self
+        self._revision += 1
         return collider
 
     def remove(self, collider: ShapeCollider) -> None:
@@ -89,6 +96,7 @@ class CollisionWorld3D:
         self._grid.discard(collider)
         del self._order[collider]
         collider._world = None
+        self._revision += 1
 
     def clear(self) -> None:
         for collider in self._order:
@@ -96,9 +104,11 @@ class CollisionWorld3D:
         self._order.clear()
         self._grid = SpatialHash(self.cell_size)
         self._next = self._candidates = 0
+        self._revision += 1
 
     def _move(self, collider, bounds):
         self._grid.move(collider, bounds)
+        self._revision += 1
 
     def _filter(self, candidates, layer_mask, include_triggers, ignore):
         if isinstance(layer_mask, bool) or not isinstance(layer_mask, int):
@@ -119,10 +129,14 @@ class CollisionWorld3D:
             if layer_mask & (1 << item._layer):
                 yield item
 
+    def _nearby(self, body, layer_mask, include_triggers, ignore):
+        """Filtered broad phase. Callers order hits after exact tests."""
+        candidates = self._grid.overlap(body._bounds)
+        return self._filter(candidates, layer_mask, include_triggers, ignore)
+
     def _deepest(self, body, *, layer_mask, include_triggers, ignore):
         # Combine overlap and recovery so each triangle is tested once.
-        candidates = self._grid.overlap(body._bounds)
-        items = self._filter(candidates, layer_mask, include_triggers, ignore)
+        items = self._nearby(body, layer_mask, include_triggers, ignore)
         best = None
         for item in items:
             pair = penetration(body, item)
@@ -146,8 +160,7 @@ class CollisionWorld3D:
         """Return touching shapes in registration order, excluding self."""
         if not isinstance(collider, _PRIMITIVES):
             raise TypeError("Query with a box, sphere or capsule.")
-        candidates = self._grid.overlap(collider._bounds)
-        items = self._filter(candidates, layer_mask, include_triggers, ignore)
+        items = self._nearby(collider, layer_mask, include_triggers, ignore)
         hits = [
             item
             for item in items

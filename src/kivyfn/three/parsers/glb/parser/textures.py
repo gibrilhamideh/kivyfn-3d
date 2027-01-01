@@ -11,17 +11,52 @@ import xxhash
 
 from kivyfn.three.graphics.gl.texture import (
     Texture2D,
-    TextureWrap,
-    TextureMinFilter,
     TextureMagFilter,
+    TextureMinFilter,
+    TextureWrap,
 )
 from kivyfn.three.parsers.glb.parser.accessors import GlbAccessor
 from kivyfn.three.parsers.glb.parser.context import GlbContext
 from kivyfn.three.parsers.glb.parser.data import (
-    GlbTextureData,
     GlbImageData,
     GlbSamplerData,
+    GlbTextureData,
 )
+
+
+class _GlbTexture(Texture2D):
+    """Keep only encoded image bytes when reload support is requested."""
+
+    _source = None
+
+    def retain(self, source):
+        from kivy.graphics.context import get_context
+
+        self._context = get_context()
+        self._context.add_reload_observer(self._reload)
+        self._source = source
+
+    def _reload(self, *_):
+        if self._source is None:
+            return
+        # Context loss invalidated the previous name. Keep the public object
+        # alive so every shared material and draw binding sees the new name.
+        self._id = 0
+        restored = Texture2D.from_bytes(
+            self._source,
+            mipmap=self.mipmap,
+            wrap=self.wrap,
+            min_filter=self.min_filter,
+            mag_filter=self.mag_filter,
+        )
+        self._id = restored.id
+        restored._id = 0
+
+    def delete(self):
+        if self._source is not None:
+            self._context.remove_reload_observer(self._reload)
+            self._source = None
+        super().delete()
 
 
 class GlbTextures:
@@ -153,7 +188,9 @@ class GlbTextures:
         if cached is not None:
             return cached
 
-        texture = Texture2D.from_bytes(
+        reload = self.context.options.reload_textures
+        factory = _GlbTexture if reload else Texture2D
+        texture = factory.from_bytes(
             image_bytes,
             mipmap=True,
             wrap="repeat",
@@ -162,6 +199,8 @@ class GlbTextures:
         )
 
         self.context.image_texture_cache[key] = texture
+        if isinstance(texture, _GlbTexture):
+            texture.retain(image_bytes)
 
         return texture
 

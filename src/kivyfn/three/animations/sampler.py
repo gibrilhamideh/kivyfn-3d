@@ -64,7 +64,7 @@ class AnimationSampler:
         current = keyframes[index]
 
         if self.interpolation == "step":
-            return previous.value
+            return current.value if current.time == time else previous.value
 
         alpha = (
             (time - previous.time)

@@ -6,17 +6,20 @@ from typing import Any
 
 from kivy.graphics import opengl as gl
 
+from kivyfn.three.graphics.gl.core import GL
+from kivyfn.three.graphics.gl.targets.base import (
+    BaseTargetContext,
+    RenderFrame,
+)
+from kivyfn.three.graphics.gl.texture import Texture2D
+from kivyfn.three.graphics.gl.utils import normalize_size
 from kivyfn.three.types import Color
 from kivyfn.three.views.view import View
 from kivyfn.three.views.viewport import Viewport
-from kivyfn.three.graphics.gl.core import GL
-from kivyfn.three.graphics.gl.targets.base import BaseTargetContext, RenderFrame
-from kivyfn.three.graphics.gl.texture import Texture2D
-from kivyfn.three.graphics.gl.utils import normalize_size
 
 
-class _ShadowState:
-    """Isolate a two-sided depth map from the enclosing Kivy canvas."""
+class _PassState:
+    """Isolate a two-sided offscreen pass from the enclosing Kivy canvas."""
 
     _disabled = (
         gl.GL_SCISSOR_TEST,
@@ -120,8 +123,9 @@ class Texture2DTarget(BaseTargetContext):
         self.depth_test = depth_test
         self.push_viewport = push_viewport
         self.shadow_pass = False
+        self.reflection_pass = False
         self.mask_slot: int | None = None
-        self._shadow_state: _ShadowState | None = None
+        self._pass_state: _PassState | None = None
 
         self.framebuffer_id = 0
         self.depthbuffer_id = 0
@@ -170,8 +174,8 @@ class Texture2DTarget(BaseTargetContext):
 
         self._apply_depth_test()
 
-        if self.shadow_pass:
-            self._shadow_state = _ShadowState(self.mask_slot)
+        if self.shadow_pass or self.reflection_pass:
+            self._pass_state = _PassState(self.mask_slot)
 
         self._bound = True
         self.clear_framebuffer()
@@ -183,9 +187,9 @@ class Texture2DTarget(BaseTargetContext):
         if not self._bound:
             raise RuntimeError("Fbo2D is not bound.")
 
-        if self._shadow_state is not None:
-            self._shadow_state.restore()
-            self._shadow_state = None
+        if self._pass_state is not None:
+            self._pass_state.restore()
+            self._pass_state = None
         self._restore_depth_test()
         self.viewport.restore()
 
@@ -396,8 +400,8 @@ class Texture2DTarget(BaseTargetContext):
         view = self.view
         aspect = self.viewport.aspect
 
-        projection_mat = view.get_projection_matrix(mode="planar", aspect=aspect).to_uniform()
-        self.apply_uniform("projection_mat", projection_mat)
+        projection = view.get_projection_matrix(mode="planar", aspect=aspect)
+        self.apply_uniform("projection_mat", projection.to_uniform())
 
         view_mat = view.get_view_matrix(mode="planar").to_uniform()
         self.apply_uniform("view_mat", view_mat)
